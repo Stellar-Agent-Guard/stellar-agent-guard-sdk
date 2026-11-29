@@ -346,6 +346,33 @@ describe("pollFailedTransactions", () => {
     assert.deepEqual(second.events, []);
   });
 
+  it("retains no deduplication state from a partially decoded page", async () => {
+    const transaction = failedTx({ diagnosticEventsXdr: [blockedAuthChecked()] });
+    const { listener } = harness({
+      txPages: [
+        {
+          transactions: [transaction, null as unknown as typeof transaction],
+          latestLedger: 501,
+          cursor: "tx-cursor-1",
+        },
+        {
+          transactions: [transaction],
+          latestLedger: 501,
+          cursor: "tx-cursor-1",
+        },
+      ],
+    });
+
+    const failed = await listener.pollFailedTransactions({ cursor: "tx-cursor-0" });
+    assert.ok(failed.error instanceof Error);
+    assert.equal(failed.cursor, "tx-cursor-0");
+    assert.deepEqual(failed.events, []);
+
+    const recovered = await listener.pollFailedTransactions({ cursor: failed.cursor });
+    assert.equal(recovered.cursor, "tx-cursor-1");
+    assert.equal(recovered.events.length, 1);
+  });
+
   it("keeps the caller's cursor and skips-not-throws when the RPC fails", async () => {
     const { listener } = harness({ txPages: [], failGetTransactions: true });
     const page = await listener.pollFailedTransactions({ cursor: "tx-cursor-0" });

@@ -2739,13 +2739,15 @@ export class GuardTelemetryListener {
     try {
       const response = await this.config.server.getTransactions(request);
       const events: GuardEvent[] = [];
+      const pageHashes = new Set<string>();
       for (const tx of response.transactions) {
         if (tx.status !== rpc.Api.GetTransactionStatus.FAILED) continue;
-        if (this.processedFailedTx.has(tx.txHash)) continue;
-        this.rememberFailedTx(tx.txHash);
+        if (this.processedFailedTx.has(tx.txHash) || pageHashes.has(tx.txHash)) continue;
         events.push(...this.decodeFailedTransaction(tx));
+        pageHashes.add(tx.txHash);
       }
       this.record(events);
+      for (const hash of pageHashes) this.rememberFailedTx(hash);
       this.recordHealthyFailedTxPoll(response.cursor);
       return { events, cursor: response.cursor };
     } catch (error) {
@@ -3239,7 +3241,6 @@ export class GuardTelemetryListener {
             ...(failedTxCursor !== undefined ? { cursor: failedTxCursor } : {}),
             ...(params.limit !== undefined ? { limit: params.limit } : {}),
           });
-          failedTxCursor = failedTxPage.cursor;
           failedTxEvents = failedTxPage.events;
           // A page that failed inside the scanner reports it on its result,
           // with the cursor left exactly where it was — surfaced, not swallowed.
@@ -3253,6 +3254,7 @@ export class GuardTelemetryListener {
           // the whole poll's cursors move together (issue #36: at delivery in
           // deferred mode, per poll in eager mode).
           if (!this.failedTxScanFailed) {
+            failedTxCursor = failedTxPage.cursor;
             scannedFailedTxCursor = failedTxPage.cursor;
           }
         } catch (error) {
