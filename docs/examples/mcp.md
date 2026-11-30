@@ -29,18 +29,19 @@ dependency of this SDK.
 The runnable implementation is maintained and typechecked in CI in
 [`examples/mcp.ts`](../../examples/mcp.ts):
 
-```typescript
+```typescript no-check: fragment expects myClient from the surrounding example
 import { Address, Keypair, nativeToScVal, rpc } from "@stellar/stellar-sdk";
 import {
   PreFlightInterceptor,
   guardMcpCallTool,
   guardMcpToolHandler,
+  unsafeContractAddress,
   type ContractCall,
   type McpToolCallRequest,
 } from "stellar-agent-guard-sdk";
 
-const GUARD = "CAPADGEK457RHKN4RYVUMDJTFHDSG7R5HREQONKLYK7MFKC5WFENPP44";
-const TOKEN = "CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB";
+const GUARD = unsafeContractAddress("CAPADGEK457RHKN4RYVUMDJTFHDSG7R5HREQONKLYK7MFKC5WFENPP44");
+const TOKEN = unsafeContractAddress("CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB");
 
 // 1. Map the tool call to the guarded contract call it would make.
 function toContractCall(request: McpToolCallRequest): ContractCall | null {
@@ -92,6 +93,25 @@ const callTool = guardMcpCallTool(myClient.callTool.bind(myClient), {
   toContractCall,
 });
 ```
+
+## A Complete Server
+
+The snippet above shows the wrappers. For a whole server — tool registration,
+a JSON-RPC transport carrying `tools/list` and `tools/call`, and the
+admissible and blocked results as a client receives them — see
+[`examples/mcp-server.ts`](../../examples/mcp-server.ts). It runs with no
+network and no credentials:
+
+```sh
+node --import tsx examples/mcp-server.ts
+```
+
+It uses a minimal in-memory server with the same `registerTool(name, config,
+handler)` shape as `@modelcontextprotocol/server`. To serve over stdio, replace
+it with the SDK's `McpServer` and `StdioServerTransport`; the guarded handler is
+passed to `registerTool` unchanged. The MCP SDK remains your server's optional
+dependency, never this package's. `tests/unit/mcp-server-example.test.ts`
+exercises the server with a fake interceptor, so the example cannot drift.
 
 ## Blocked Result
 

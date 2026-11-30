@@ -101,7 +101,7 @@ The JSON `policyToJson()` produces for a minimal one-asset, one-recipient policy
 
 Round trip (illustrative — `policy` is any `PolicyConfig`):
 
-```ts
+```ts no-check: fragment expects PolicyJson from the surrounding example
 const json: PolicyJson = policyToJson(policy);
 const text = JSON.stringify(json, null, 2); // safe: no bigint left in `json`
 const decoded = policyFromJson(text);       // bigint fields restored exactly
@@ -196,6 +196,12 @@ called out in the release notes, and bump `POLICY_JSON_VERSION` if it changes
 the meaning of an existing document rather than only its rendering. Relative
 array order remains part of the input's meaning (see above); reordering
 `assets`, `recipients` or `protocols` is a policy change, not a formatting one.
+`policyHash(policy)` is the SHA-256 of those exact canonical bytes, rendered as
+lower-case hex. It is a content fingerprint for audit metadata (including
+`outcome.admin.policyHash` on `submitSetPolicy`) and for before/after change
+reports. It is **not** a signature, and it does not replace validation: two
+policies that differ only by list order have different hashes but can be
+equivalent under `policyDiff()`'s set semantics.
 
 ## Error paths
 
@@ -224,7 +230,7 @@ Unknown keys are checked before missing keys, so a misspelt field
 
 Branch on the class and `path`, not on the message text:
 
-```ts
+```ts no-check: fragment expects untrustedText from the surrounding example
 import { PolicyDecodeError, policyFromJson } from "stellar-agent-guard-sdk";
 
 try {

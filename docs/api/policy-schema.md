@@ -63,7 +63,7 @@ lands).
 Illustrative — `schemaDocument` is the parsed vendored file, and `policy` is a
 `PolicyConfig` (for example from [`policyFromJson()`](policy-json.md)):
 
-```ts
+```ts no-check: fragment expects policy from the surrounding example
 import { validateGuardPolicyAgainstSchema } from "stellar-agent-guard-sdk";
 
 const failures = validateGuardPolicyAgainstSchema(policy, schemaDocument.schema, {
@@ -175,11 +175,12 @@ same list.
 
 ## Failure shape
 
-```ts
+```ts no-check: fragment expects PolicyRuleId from the surrounding example
 interface SchemaPolicyFailure {
   path: string;       // dotted path, e.g. "recipients[1]"; the root is "policy"
   rule: PolicyRuleId; // shared vocabulary
   message: string;    // human-readable; may change — do not branch on it
+  remediation: string; // one actionable sentence naming the field and expected shape
   keyword: string;    // schema keyword that fired, or "code" / "invalid_address"
   schemaPath: string; // JSON-pointer-style locator, e.g. "/allOf/0/then/properties/window_secs"
 }
