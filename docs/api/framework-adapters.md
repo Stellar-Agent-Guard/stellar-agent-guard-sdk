@@ -4,7 +4,7 @@ The SDK provides plug-and-play middleware for AI agent orchestration frameworks.
 
 ## LangChain
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { createLangChainGuardMiddleware } from "stellar-agent-guard-sdk";
 
 const middleware = createLangChainGuardMiddleware({
@@ -23,7 +23,7 @@ When the interceptor returns an `undetermined` verdict, the LangChain middleware
 
 ## ElizaOS
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { createGuardValidator } from "stellar-agent-guard-sdk";
 
 const validate = createGuardValidator({
@@ -78,7 +78,7 @@ halt, on every adapter; `onBlocked` still fires afterwards for compatibility.
 | `onMappingError` | Only a mapper that threw or returned a malformed call. Never for a guard verdict. | `{ adapter, tool, errorClass, error }`; `request` only when opted in. | Paging the team that owns the integration, grouping mapper bugs. |
 | `onBlocked` | Every halt: a `blocked` refusal, an `undetermined` enforcement run, and (for compatibility) a mapping failure. | `{ adapter, kind, reason, call?, explanation }`. | Policy/operator alerting and audit trails. |
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCall,
@@ -95,7 +95,7 @@ The hook is isolated exactly like `onBlocked`: a synchronous throw or a rejected
 promise is swallowed (and reported to `blockedHookLogger` when supplied) and can
 never resume the halted action.
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCall: (request) => {
@@ -122,7 +122,7 @@ thenable, so an `async` sink is safe:
 - an observer failure can never turn a halt into an executed action, nor a pass
   into a refusal.
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCall,
@@ -139,7 +139,7 @@ Without `blockedHookLogger` the SDK stays silent, exactly as before issue #314.
 
 When using `toContractCalls` to check an ordered batch, `onDecision` fires once per call. For operators or telemetry pipelines requiring one single summary per action, supply optional `onBatchDecision`:
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCalls: (request) => mapBatch(request),
@@ -157,7 +157,7 @@ createLangChainGuardMiddleware({
 Every adapter forwards `signal` and `timeoutMs` to the interceptor's
 `check()`/`checkBatch()`, with no framework dependency:
 
-```ts
+```ts no-check: fragment expects createGuardValidator from the surrounding example
 const controller = new AbortController();
 const validate = createGuardValidator({
   interceptor,
@@ -194,7 +194,7 @@ the SDK owns: the tool's own `execute` function (`ai` ≥ 4.1 / 5.x document
 exactly this "wrap the tool function" pattern; tested against that structural
 `Tool` shape).
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { createVercelAIGuard } from "stellar-agent-guard-sdk";
 
 const guard = createVercelAIGuard({

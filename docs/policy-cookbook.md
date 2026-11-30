@@ -31,7 +31,9 @@ these examples cannot drift from the code that ships.
 
 ```ts
 import { submitSetPolicy, type SetPolicyParams } from "stellar-agent-guard-sdk";
-import { singleRecipientPayer } from "./examples/policy-cookbook.ts";
+import { singleRecipientPayer } from "../examples/policy-cookbook.ts";
+
+declare const params: Omit<SetPolicyParams, "policy">;
 
 // `params` carries the server, signer and guard address; the policy is the
 // recipe from the cookbook.
@@ -45,6 +47,9 @@ A payer agent that may send one asset, to one allowlisted recipient, at most
 are allowed, and no other asset or recipient is named.
 
 ```ts
+import { freezePolicy, type ReadonlyPolicyConfig } from "stellar-agent-guard-sdk";
+import { ASSET_ADDRESS, VENDOR_ADDRESS } from "../examples/policy-cookbook.ts";
+
 const singleRecipientPayer: ReadonlyPolicyConfig = freezePolicy({
   per_tx_cap: 250n,
   window_secs: 86_400n,
@@ -79,6 +84,9 @@ at 5 000 stroops per transaction, 12 000 per rolling hour, and 60 protocol calls
 per window. The treasury recipient entry is a sweep path for realised proceeds.
 
 ```ts
+import { freezePolicy, type ReadonlyPolicyConfig } from "stellar-agent-guard-sdk";
+import { ASSET_ADDRESS, TREASURY_ADDRESS, DEX_ADDRESS } from "../examples/policy-cookbook.ts";
+
 const hourlyCappedTradingAgent: ReadonlyPolicyConfig = freezePolicy({
   per_tx_cap: 5_000n,
   window_secs: 3_600n,
@@ -114,6 +122,9 @@ stops authorizing on its own at `active_until`. The values below are illustrativ
 future timestamps (`1_800_000_000n` is 2027-01-15T08:00:00Z).
 
 ```ts
+import { freezePolicy, type ReadonlyPolicyConfig } from "stellar-agent-guard-sdk";
+import { ASSET_ADDRESS, VENDOR_ADDRESS } from "../examples/policy-cookbook.ts";
+
 const stagedRollout: ReadonlyPolicyConfig = freezePolicy({
   per_tx_cap: 100n,
   window_secs: 3_600n,
@@ -148,6 +159,9 @@ allowlists and window accounting remain installed, so resuming is a pause-state
 change rather than a policy reinstall and re-review.
 
 ```ts
+import { freezePolicy, type ReadonlyPolicyConfig } from "stellar-agent-guard-sdk";
+import { ASSET_ADDRESS, TREASURY_ADDRESS } from "../examples/policy-cookbook.ts";
+
 const treasuryWithPause: ReadonlyPolicyConfig = freezePolicy({
   per_tx_cap: 10_000n,
   window_secs: 86_400n,
@@ -184,6 +198,9 @@ telemetry — while authorizing at most a zero-value transfer to the treasury.
 pause.
 
 ```ts
+import { freezePolicy, type ReadonlyPolicyConfig } from "stellar-agent-guard-sdk";
+import { ASSET_ADDRESS, TREASURY_ADDRESS } from "../examples/policy-cookbook.ts";
+
 const denyAllObserver: ReadonlyPolicyConfig = freezePolicy({
   per_tx_cap: 0n,
   window_secs: 3_600n,

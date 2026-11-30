@@ -4,7 +4,7 @@
 
 ## Constructor
 
-```ts
+```ts no-check: property or constructor signature excerpt
 constructor(options: PreFlightInterceptorOptions)
 ```
 
@@ -193,7 +193,7 @@ amount (a non-safe-integer `number`, a negative value, or one outside the
 `i128` range). The verdict is the same `PreFlightDecision` `check()` returns,
 including its fail-closed `undetermined` arm.
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { checkTransfer } from "stellar-agent-guard-sdk";
 
 const decision = await checkTransfer(
@@ -208,7 +208,7 @@ const decision = await checkTransfer(
 // decision.kind: "admissible" | "blocked" | "undetermined"
 ```
 
-```ts
+```ts no-check: fragment expects checkTransferFrom from the surrounding example
 try {
   const decision = await checkTransferFrom(
     { server, networkPassphrase, guard, agent, source },
@@ -227,7 +227,7 @@ try {
 
 For repeated checks, build the call once and reuse an interceptor:
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { buildTransferCall, PreFlightInterceptor } from "stellar-agent-guard-sdk";
 
 const interceptor = new PreFlightInterceptor({ server, networkPassphrase, guard, agent, source });
