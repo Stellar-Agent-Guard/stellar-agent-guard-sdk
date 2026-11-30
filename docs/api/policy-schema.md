@@ -37,7 +37,10 @@ standard import attribute:
 
 ```ts
 import schema from "stellar-agent-guard-sdk/schema" with { type: "json" };
+import { validateGuardPolicyAgainstSchema } from "stellar-agent-guard-sdk";
+import type { PolicyConfig } from "stellar-agent-guard-sdk";
 
+declare const policy: PolicyConfig;
 const failures = validateGuardPolicyAgainstSchema(policy, schema);
 ```
 
