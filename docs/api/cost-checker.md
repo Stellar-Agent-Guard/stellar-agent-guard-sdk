@@ -4,7 +4,7 @@
 
 ## Constructor
 
-```ts
+```ts no-check: property or constructor signature excerpt
 constructor(options: CostPreCheckConfig)
 ```
 
@@ -56,7 +56,7 @@ Returns `CostPreCheckResult` (`CostDecision`), a discriminated union:
 
 Every cost decision reports how much room is left under the ceiling, in stroops, so a caller deciding whether to retry at a higher fee never has to subtract two bigints itself:
 
-```ts
+```ts no-check: property or constructor signature excerpt
 surplusStroops: bigint | null
 ```
 
@@ -92,7 +92,7 @@ interface HeadroomWarning {
 `percentile`, once per priced check, while the resource fee still comes from the
 same enforced simulation as the verdict:
 
-```ts
+```ts no-check: fragment expects CostPreChecker from the surrounding example
 const checker = new CostPreChecker({
   interceptor,
   server,                 // or feeStats: () => myRpc.getFeeStats()
@@ -131,7 +131,7 @@ null if the RPC response did not establish a usable sequence). Ordinary
 `check()` quotes retain the interceptor's call path and mark known-ledger
 provenance with `source: "call"`.
 
-```ts
+```ts no-check: fragment expects checker from the surrounding example
 const decision = await checker.checkTransaction(transaction, {
   simulation: alreadySimulatedResponse,
   maxFeeStroops: "50000",
@@ -143,7 +143,7 @@ const decision = await checker.checkTransaction(transaction, {
 Priced decisions carry the ledger marker and input path of the simulation that
 produced the quote:
 
-```ts
+```ts no-check: property type excerpt
 provenance: { ledger: number | null } | null
 ```
 
@@ -156,7 +156,7 @@ provenance: { ledger: number | null } | null
 
 When an opt-in policy source is configured, `policyContext` exposes additive policy context derived from the live `check()` call:
 
-```ts
+```ts no-check: property type excerpt
 policyContext: {
   perTxCapOk: boolean | null;
   windowRemainingEstimate: number | null;
@@ -191,7 +191,7 @@ The SDK never fetches this state on the caller's behalf — that would be a
 second RPC outside the one simulation that prices the call. The SDK's own
 ledger-read helper shows one way to obtain it:
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { fetchGuardPolicyAndWindow, type WindowSpendSnapshot } from "stellar-agent-guard-sdk";
 
 const { policy, windowSpent } = await fetchGuardPolicyAndWindow(server, GUARD_CONTRACT_ID);
@@ -273,7 +273,7 @@ fee the envelope will declare, not a locally modelled estimate.
 
 Loose ceiling (`maxFeeStroops: 200_000_000n`) — priced and allowed:
 
-```ts
+```ts no-check: illustrative result object without an enclosing declaration
 {
   kind: "within_budget",
   allowed: true,
@@ -299,7 +299,7 @@ Loose ceiling (`maxFeeStroops: 200_000_000n`) — priced and allowed:
 
 Tight ceiling (`maxFeeStroops: 5_000_000n`) — same quote, refused on price:
 
-```ts
+```ts no-check: illustrative result object without an enclosing declaration
 {
   kind: "over_budget",
   allowed: false,

@@ -20,7 +20,7 @@ enumerable. Every error exported by the SDK (and `HeartbeatIntervalError` /
 `InvokeRetryError` outside the `GuardError` root) implements `toJSON()`, so a
 structured logger needs no custom replacer:
 
-```ts
+```ts no-check: fragment expects error from the surrounding example
 JSON.stringify(error);
 // {"name":"PolicyValidationError","message":"…","path":"p.json","failures":[…]}
 ```

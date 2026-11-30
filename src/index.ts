@@ -295,6 +295,7 @@ export type {
   CostTransactionCheckOptions,
   CostWithDecision,
   FeeBreakdown,
+  FeeBumpBreakdown,
   FeePercentile,
   FeeSource,
   FeeStatsProvider,

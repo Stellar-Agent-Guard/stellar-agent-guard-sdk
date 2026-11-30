@@ -28,7 +28,7 @@ simulation is often what explains why. `simulateForDiagnostics()` runs the same
 probe and enforced simulation under the same transport, signing and
 `signal`/`timeoutMs` bounds, and returns diagnostics instead of a verdict:
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 const diagnostics = await interceptor.simulateForDiagnostics(call, {
   timeoutMs: 5_000,
   // includeRaw: true, // opt in to the undecoded event payloads
@@ -143,7 +143,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the base class alone says nothing about transience; classify the concrete subclass (`error.name`).
 - **First diagnostic:** print the concrete class and its cause chain:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.name, error.message, (error as Error).cause);
   ```
 
@@ -155,7 +155,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — this is a policy decision. Change the policy, the call, or the account state (unpause, unfreeze, wait for the window to roll) instead.
 - **First diagnostic:** read the reason and its operator guidance:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.reason, error.code, reasonMessagesEn[error.reason]);
   ```
 
@@ -190,7 +190,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the same input fails the same way. Fix the value named by `field`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.field, error.rule, error.detail);
   ```
 
@@ -202,7 +202,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — pass a non-negative `bigint` in stroops (`500_000n`, not `500000` or `"500000"`). `0n` is a real zero ceiling; omit the option for no ceiling.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.field, typeof error.value, error.value);
   ```
 
@@ -219,7 +219,7 @@ policy blocks, which are always `false`.
     -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}'
   ```
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.stage, error.diagnosticEvents.length, error.cause);
   ```
 
@@ -231,7 +231,7 @@ policy blocks, which are always `false`.
 - **Retry:** Yes — after waiting at least `retryAfterMs` (when present). The lasting fix is operational: lower `maxConcurrentSimulations`, or raise the RPC's limit.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.attempts, error.retryAfterMs);
   ```
 
@@ -256,7 +256,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the signer or key is wrong or unavailable; retrying signs nothing new. Use the registered agent public key (`G…` or 64-char hex), never a secret seed.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.address, isValidAgentPublicKey(signer.publicKey), error.cause);
   ```
 
@@ -268,7 +268,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the signer did not answer within its bound, so retrying it blindly adds no signature and cannot be classified as a transient RPC failure.
 - **First diagnostic:** check `error.timeoutMs` and the remote signer's health, then raise `signerTimeoutMs` deliberately if the signer is merely slow:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.timeoutMs, error.address, error.cause);
   ```
 
@@ -280,7 +280,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the entry was rebuilt and re-signed from the discovery probe on the next pipeline pass; a failure here means the signer or ledger read is unavailable, so retrying the same inputs fails the same way. Raise `authRefreshMarginLedgers`, or set it to `0` to disable the check, only after you understand why the pipeline stalled past the entry's validity.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.address, error.expirationLedger, error.currentLedger, error.marginLedgers, error.cause);
   ```
 
@@ -305,7 +305,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — your own spend ceiling stopped it. Raise the ceiling (`invoke()`'s `maxFeeStroops`, or `CostPreChecker`'s `maxFeeStroops`) only if the budget allows, or wait for resource fees to fall.
 - **First diagnostic:** see which half grew:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.resourceFeeStroops, error.inclusionFeeStroops, error.maxFeeCap, error.attempt);
   ```
 
@@ -317,7 +317,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the SDK's own budget is already spent. Fix the cause (`sequence_number_collision` usually means another broadcaster shares the source account) and check `transactionHash`: the last attempt may be on the network.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.lastCause, error.retry, error.transactionHash, error.error);
   ```
 
@@ -344,7 +344,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the bytes are not a policy this SDK understands; the same input fails the same way.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.path, error.message);
   ```
 
@@ -358,7 +358,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — fix every entry in `failures`.
 - **First diagnostic:** list every failure, not just the first:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.table(error.failures);
   // or, without throwing: validatePolicyForEncoding(draft)
   ```
@@ -383,7 +383,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — edit the policy; every failure is in `failures`, and each one carries a `remediation` sentence naming the field and the expected shape. `rule`, `path` and `message` are unchanged from earlier releases.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.table(error.failures.map(({ path, rule, remediation }) => ({ path, rule, remediation })));
   ```
 
@@ -397,7 +397,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — the mapper is application code; fix the function named by `field` (`toContractCall` or `toContractCalls`).
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.field, error.cause);
   ```
 
@@ -411,7 +411,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — a configuration bug; fix the option named by `field` to match `expected`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.adapter, error.field, error.expected);
   ```
 
@@ -423,7 +423,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — a refused heartbeat is a decision. An expired or frozen account needs an admin [unfreeze](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/functions/freeze-unfreeze.md) (`submitUnfreeze()`); if the freeze was part of a key incident, follow the [admin incident runbook](admin-incident-runbook.md).
 - **First diagnostic:** read the account status:
 
-  ```ts
+  ```ts no-check: fragment expects readGuardStatus from the surrounding example
   const status = await readGuardStatus({ server, guard, source, networkPassphrase });
   console.error(error.reason, status, dmsUrgency(status, policy));
   ```
@@ -436,7 +436,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — re-sending the same dry-run configuration cannot help. Remove `dryRun: true` from the heartbeat's `submit` transport.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.verdict, error.reason, error.detail);
   ```
 
@@ -448,7 +448,7 @@ policy blocks, which are always `false`.
 - **Retry:** No — set `intervalMs` to at most `maxIntervalMs`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.intervalMs, error.graceSecs, error.maxIntervalMs);
   ```
 
@@ -460,6 +460,6 @@ policy blocks, which are always `false`.
 - **Retry:** No — not while the first stream is active. End or abort it, or create a second `GuardTelemetryListener`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.requested, listener.health());
   ```

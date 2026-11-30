@@ -25,6 +25,7 @@ import {
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
+import { feeBreakdown } from "../../src/cost.ts";
 import {
   AuthRefreshError,
   ContractResponseError,
@@ -886,6 +887,81 @@ describe("isMinimumFeeBroadcastFailure", () => {
       }),
       false,
     );
+  });
+});
+
+/**
+ * Build a one-operation Soroban envelope with an explicit split between the
+ * resource fee (declared in `sorobanData`) and the inclusion fee (the builder's
+ * `fee`). The built `transaction.fee` is the sum, which is what the network
+ * charges for the inner envelope.
+ */
+function envelope(resourceFeeStroops: number, inclusionFee = 100n): Transaction {
+  const source = new Account(Keypair.random().publicKey(), "1");
+  const sorobanData = new SorobanDataBuilder().setResourceFee(resourceFeeStroops).build();
+  return new TransactionBuilder(source, {
+    fee: inclusionFee.toString(),
+    networkPassphrase: PASSPHRASE,
+    sorobanData,
+  })
+    .addOperation(
+      Operation.invokeContractFunction({
+        contract: CALL.contract,
+        function: "noop",
+        args: [],
+      }),
+    )
+    .setTimeout(0)
+    .build();
+}
+
+describe("feeBreakdown for fee-bump envelopes (issue #500)", () => {
+  it("quotes a plain envelope using its resource and inclusion fees", () => {
+    const inner = envelope(500, 150n);
+    assert.equal(inner.fee, "650");
+    assert.deepEqual(feeBreakdown(500n, 150n), {
+      resourceFeeStroops: 500n,
+      inclusionFeeStroops: 150n,
+      totalFeeStroops: 650n,
+    });
+  });
+
+  it("uses the outer fee limit and reports only the increment as the bump", () => {
+    const inner = envelope(500, 150n);
+    const bumped = TransactionBuilder.buildFeeBumpTransaction(
+      Keypair.random(),
+      "1000",
+      inner,
+      PASSPHRASE,
+    );
+    // 500 resource + 1000 × (one inner operation + the fee-bump operation).
+    assert.equal(bumped.fee, "2500");
+    assert.deepEqual(feeBreakdown(500n, 150n, BigInt(bumped.fee)), {
+      resourceFeeStroops: 500n,
+      inclusionFeeStroops: 150n,
+      outerFeeStroops: 2500n,
+      bump: { component: "outer_fee", amountStroops: 1850n },
+      totalFeeStroops: 2500n,
+    });
+  });
+
+  it("uses the inner total when a zero outer fee denotes no envelope", () => {
+    assert.deepEqual(feeBreakdown(500n, undefined, 0n), {
+      ...feeBreakdown(500n),
+      outerFeeStroops: 0n,
+      bump: null,
+    });
+  });
+
+  it("rejects malformed fees and outer limits that cannot cover a bump", () => {
+    const malformed = ["2500", -1n, 2500, Number.NaN, null] as unknown as bigint[];
+    for (const value of malformed) {
+      assert.throws(() => feeBreakdown(500n, 100n, value), TypeError);
+      assert.throws(() => feeBreakdown(value, 100n, 2500n), TypeError);
+      assert.throws(() => feeBreakdown(500n, value, 2500n), TypeError);
+    }
+    assert.throws(() => feeBreakdown(500n, 100n, 599n), TypeError);
+    assert.throws(() => feeBreakdown(500n, 100n, 600n), TypeError);
   });
 });
 
