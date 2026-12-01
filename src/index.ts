@@ -101,17 +101,21 @@ export {
   validatePolicyForEncoding,
 } from "./policy.ts";
 
+export { policyHash } from "./policy-hash.ts";
+
 export type { ActiveWindowState, DescribePolicyOptions } from "./policy.ts";
 
 export { DMS_WARN_RATIO_DEFAULT, dmsUrgency, formatDmsCountdown } from "./dms.ts";
 export { formatPolicyDiff, policyDiff } from "./policy-diff.ts";
-export type { PolicyChange, PolicyValue } from "./policy-diff.ts";
+export type { FormatPolicyDiffOptions, PolicyChange, PolicyValue } from "./policy-diff.ts";
 export type {
   DmsCountdown,
   DmsCountdownState,
   DmsUrgency,
   FormatDmsCountdownOptions,
 } from "./dms.ts";
+export { POLICY_PRESETS, getPolicyPreset } from "./policy-presets.ts";
+export type { PolicyPresetName } from "./policy-presets.ts";
 
 export type {
   AccountAddress,
@@ -136,7 +140,6 @@ export {
   decodePolicyJson,
   encodePolicyJson,
   policyFromJson,
-  policyHash,
   policyToJson,
 } from "./policy-json.ts";
 
