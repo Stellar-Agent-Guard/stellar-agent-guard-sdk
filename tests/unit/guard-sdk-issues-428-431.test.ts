@@ -56,7 +56,7 @@ function samplePolicy(overrides: Partial<PolicyConfig> = {}): PolicyConfig {
   };
 }
 
-function settle(ms = 50): Promise<void> {
+function _settle(ms = 50): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
