@@ -164,7 +164,9 @@ describe("watchPolicyFile (issue #428)", () => {
     const ac = new AbortController();
 
     const done = watchPolicyFile(file, {
-      onPolicy: () => { throw new Error("observer exploded"); },
+      onPolicy: () => {
+        throw new Error("observer exploded");
+      },
       signal: ac.signal,
     });
     ac.abort();
@@ -310,29 +312,45 @@ describe("TelemetryMetricsSink / NOOP_METRICS_SINK (issue #431)", () => {
   });
 
   it("a custom sink receives counter and gauge calls from watch()", async () => {
-    const counters: Array<{ name: string; value: number; labels?: Record<string, string> | undefined }> = [];
-    const gauges: Array<{ name: string; value: number; labels?: Record<string, string> | undefined }> = [];
+    const counters: Array<{
+      name: string;
+      value: number;
+      labels?: Record<string, string> | undefined;
+    }> = [];
+    const gauges: Array<{
+      name: string;
+      value: number;
+      labels?: Record<string, string> | undefined;
+    }> = [];
 
     const sink: TelemetryMetricsSink = {
-      counter(name, value, labels?) { counters.push({ name, value, ...(labels !== undefined ? { labels } : {}) }); },
-      gauge(name, value, labels?) { gauges.push({ name, value, ...(labels !== undefined ? { labels } : {}) }); },
+      counter(name, value, labels?) {
+        counters.push({ name, value, ...(labels !== undefined ? { labels } : {}) });
+      },
+      gauge(name, value, labels?) {
+        gauges.push({ name, value, ...(labels !== undefined ? { labels } : {}) });
+      },
     };
 
     const server = {
-      async getLatestLedger() { return { sequence: 500 }; },
+      async getLatestLedger() {
+        return { sequence: 500 };
+      },
       async getEvents(_req: rpc.Api.GetEventsRequest) {
         return {
-          events: [{
-            contractId: GUARD,
-            type: "contract" as const,
-            topic: [xdr.ScVal.scvSymbol("event_heartbeat")],
-            value: xdr.ScVal.scvMap([
-              new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("at"), val: xdr.ScVal.scvU64(1n) }),
-            ]),
-            ledger: 1,
-            ledgerClosedAt: null,
-            txHash: "tx1",
-          }],
+          events: [
+            {
+              contractId: GUARD,
+              type: "contract" as const,
+              topic: [xdr.ScVal.scvSymbol("event_heartbeat")],
+              value: xdr.ScVal.scvMap([
+                new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("at"), val: xdr.ScVal.scvU64(1n) }),
+              ]),
+              ledger: 1,
+              ledgerClosedAt: null,
+              txHash: "tx1",
+            },
+          ],
           cursor: "1",
           latestLedger: 500,
         };
@@ -348,7 +366,9 @@ describe("TelemetryMetricsSink / NOOP_METRICS_SINK (issue #431)", () => {
     const ac = new AbortController();
     const stream = listener.watch({ pollIntervalMs: 1, signal: ac.signal });
     // consume one page then stop
-    for await (const _events of stream) { ac.abort(); }
+    for await (const _events of stream) {
+      ac.abort();
+    }
 
     // After one successful poll, guard_telemetry_events_observed gauge should be recorded
     const eventsGauge = gauges.find((g) => g.name === "guard_telemetry_events_observed");
@@ -364,7 +384,9 @@ describe("onStateChange callback (issue #429)", () => {
     const changes: GuardTelemetryStateChange[] = [];
 
     const server = {
-      async getLatestLedger() { return { sequence: 500 }; },
+      async getLatestLedger() {
+        return { sequence: 500 };
+      },
       async getEvents(_req: rpc.Api.GetEventsRequest) {
         return { events: [], cursor: "1", latestLedger: 500 };
       },
@@ -383,7 +405,9 @@ describe("onStateChange callback (issue #429)", () => {
       pollIntervalMs: 1,
       signal: ac.signal,
       onStateChange: (c) => changes.push(c),
-    })) { /* drain */ }
+    })) {
+      /* drain */
+    }
 
     const startChange = changes.find((c) => c.from === "idle" && c.to === "running");
     assert.ok(startChange, "should fire idle→running on stream start");
@@ -395,7 +419,9 @@ describe("onStateChange callback (issue #429)", () => {
     const changes: GuardTelemetryStateChange[] = [];
 
     const server = {
-      async getLatestLedger() { return { sequence: 500 }; },
+      async getLatestLedger() {
+        return { sequence: 500 };
+      },
       async getEvents(_req: rpc.Api.GetEventsRequest) {
         return { events: [], cursor: "1", latestLedger: 500 };
       },
@@ -413,7 +439,9 @@ describe("onStateChange callback (issue #429)", () => {
       pollIntervalMs: 1,
       signal: ac.signal,
       onStateChange: (c) => changes.push(c),
-    })) { /* drain */ }
+    })) {
+      /* drain */
+    }
 
     const endChange = changes.find((c) => c.to === "stopped" || c.to === "aborted");
     assert.ok(endChange, "must fire a final state change when stream ends");
@@ -423,7 +451,9 @@ describe("onStateChange callback (issue #429)", () => {
     const changes: GuardTelemetryStateChange[] = [];
 
     const server = {
-      async getLatestLedger() { return { sequence: 500 }; },
+      async getLatestLedger() {
+        return { sequence: 500 };
+      },
       async getEvents(_req: rpc.Api.GetEventsRequest) {
         return { events: [], cursor: "1", latestLedger: 500 };
       },
@@ -441,7 +471,9 @@ describe("onStateChange callback (issue #429)", () => {
       pollIntervalMs: 1,
       signal: ac.signal,
       onStateChange: (c) => changes.push(c),
-    })) { /* drain */ }
+    })) {
+      /* drain */
+    }
 
     assert.ok(changes.length > 0, "must have at least one state change");
     for (const change of changes) {
@@ -455,7 +487,9 @@ describe("onStateChange callback (issue #429)", () => {
 
   it("a throwing onStateChange callback is swallowed", async () => {
     const server = {
-      async getLatestLedger() { return { sequence: 500 }; },
+      async getLatestLedger() {
+        return { sequence: 500 };
+      },
       async getEvents(_req: rpc.Api.GetEventsRequest) {
         return { events: [], cursor: "1", latestLedger: 500 };
       },
@@ -473,8 +507,12 @@ describe("onStateChange callback (issue #429)", () => {
       for await (const _events of listener.watch({
         pollIntervalMs: 1,
         signal: ac.signal,
-        onStateChange: () => { throw new Error("callback exploded"); },
-      })) { /* drain */ }
+        onStateChange: () => {
+          throw new Error("callback exploded");
+        },
+      })) {
+        /* drain */
+      }
     });
   });
 });
