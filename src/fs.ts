@@ -13,7 +13,16 @@
  * §5, not a pattern for core modules.
  */
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, watch, writeFile, type FileHandle } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  watch,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
 import { dirname } from "node:path";
 import { PolicyDecodeError, PolicyFileReadError, PolicyValidationError } from "./errors.ts";
 import { formatPolicyDiff, policyDiff, type PolicyChange } from "./policy-diff.ts";

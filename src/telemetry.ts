@@ -534,11 +534,7 @@ export interface RecentEventFilter {
 function resolveTimeBound(value: string | Date, field: string): number {
   const ts = value instanceof Date ? value.getTime() : new Date(value as string).getTime();
   if (!Number.isFinite(ts)) {
-    throw new InvalidInputError(
-      field,
-      "valid_date",
-      `'${String(value)}' is not a valid date`,
-    );
+    throw new InvalidInputError(field, "valid_date", `'${String(value)}' is not a valid date`);
   }
   return ts;
 }
@@ -3050,7 +3046,11 @@ export class GuardTelemetryListener {
     // Honor a pre-aborted signal before every startup request (issue #281).
     if (signal?.aborted) return;
 
-    { const _prevState = this.healthState; this.healthState = "running"; this.emitStateChange(_prevState, params.onStateChange, "stream_started"); }
+    {
+      const _prevState = this.healthState;
+      this.healthState = "running";
+      this.emitStateChange(_prevState, params.onStateChange, "stream_started");
+    }
     this.healthStartedAt = this.nowIso();
 
     if (cursor === undefined && startLedger === undefined) {
@@ -3089,7 +3089,11 @@ export class GuardTelemetryListener {
             });
             return;
           }
-          { const _prevState = this.healthState; this.recordFailedPoll(); this.emitStateChange(_prevState, params.onStateChange, "poll_failed"); }
+          {
+            const _prevState = this.healthState;
+            this.recordFailedPoll();
+            this.emitStateChange(_prevState, params.onStateChange, "poll_failed");
+          }
           this.config.metrics?.counter("guard_telemetry_poll_errors", 1);
           let terminal: unknown = error;
           let attempts = 0;
@@ -3107,7 +3111,11 @@ export class GuardTelemetryListener {
             } catch (retryError) {
               if (signal?.aborted) return;
               terminal = retryError;
-              { const _prevState = this.healthState; this.recordFailedPoll(); this.emitStateChange(_prevState, params.onStateChange, "poll_failed"); }
+              {
+                const _prevState = this.healthState;
+                this.recordFailedPoll();
+                this.emitStateChange(_prevState, params.onStateChange, "poll_failed");
+              }
               this.config.metrics?.counter("guard_telemetry_poll_errors", 1);
             }
           }
@@ -3118,7 +3126,11 @@ export class GuardTelemetryListener {
             );
             this.lastError = terminal;
             this.lastErrorAt = this.nowIso();
-            { const _prevState = this.healthState; this.healthState = "failed"; this.emitStateChange(_prevState, params.onStateChange, "startup_failed"); }
+            {
+              const _prevState = this.healthState;
+              this.healthState = "failed";
+              this.emitStateChange(_prevState, params.onStateChange, "startup_failed");
+            }
             if (params.onStreamError) params.onStreamError(terminal);
             return;
           }
@@ -3141,10 +3153,18 @@ export class GuardTelemetryListener {
           ...(params.limit !== undefined ? { limit: params.limit } : {}),
           ...(params.onMalformedEvent ? { onMalformedEvent: params.onMalformedEvent } : {}),
         });
-        { const _prevState = this.healthState; this.recordHealthyPoll(page); this.emitStateChange(_prevState, params.onStateChange, "poll_succeeded"); }
+        {
+          const _prevState = this.healthState;
+          this.recordHealthyPoll(page);
+          this.emitStateChange(_prevState, params.onStateChange, "poll_succeeded");
+        }
         this.config.metrics?.gauge("guard_telemetry_events_observed", page.events.length);
       } catch (error) {
-        { const _prevState = this.healthState; this.recordFailedPoll(); this.emitStateChange(_prevState, params.onStateChange, "poll_failed"); }
+        {
+          const _prevState = this.healthState;
+          this.recordFailedPoll();
+          this.emitStateChange(_prevState, params.onStateChange, "poll_failed");
+        }
         this.config.metrics?.counter("guard_telemetry_poll_errors", 1);
         // Abort landed while this request was in flight. The request itself
         // cannot be cancelled — `@stellar/stellar-sdk`'s `getEvents` accepts no
@@ -3187,7 +3207,11 @@ export class GuardTelemetryListener {
           } catch (retryError) {
             if (signal?.aborted) return;
             terminal = retryError;
-            { const _prevState = this.healthState; this.recordFailedPoll(); this.emitStateChange(_prevState, params.onStateChange, "poll_failed"); }
+            {
+              const _prevState = this.healthState;
+              this.recordFailedPoll();
+              this.emitStateChange(_prevState, params.onStateChange, "poll_failed");
+            }
             this.config.metrics?.counter("guard_telemetry_poll_errors", 1);
           }
         }
@@ -3198,11 +3222,19 @@ export class GuardTelemetryListener {
           );
           this.lastError = terminal;
           this.lastErrorAt = this.nowIso();
-          { const _prevState = this.healthState; this.healthState = "failed"; this.emitStateChange(_prevState, params.onStateChange, "poll_failed_terminal"); }
+          {
+            const _prevState = this.healthState;
+            this.healthState = "failed";
+            this.emitStateChange(_prevState, params.onStateChange, "poll_failed_terminal");
+          }
           if (params.onStreamError) params.onStreamError(terminal);
           return;
         }
-        { const _prevState = this.healthState; this.recordHealthyPoll(recovered); this.emitStateChange(_prevState, params.onStateChange, "poll_recovered"); }
+        {
+          const _prevState = this.healthState;
+          this.recordHealthyPoll(recovered);
+          this.emitStateChange(_prevState, params.onStateChange, "poll_recovered");
+        }
         this.config.metrics?.gauge("guard_telemetry_events_observed", recovered.events.length);
         page = recovered;
       }
