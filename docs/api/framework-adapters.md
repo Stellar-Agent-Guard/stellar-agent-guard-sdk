@@ -4,7 +4,7 @@ The SDK provides plug-and-play middleware for AI agent orchestration frameworks.
 
 ## LangChain
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { createLangChainGuardMiddleware } from "stellar-agent-guard-sdk";
 
 const middleware = createLangChainGuardMiddleware({
@@ -23,7 +23,7 @@ When the interceptor returns an `undetermined` verdict, the LangChain middleware
 
 ## ElizaOS
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { createGuardValidator } from "stellar-agent-guard-sdk";
 
 const validate = createGuardValidator({
@@ -78,7 +78,7 @@ halt, on every adapter; `onBlocked` still fires afterwards for compatibility.
 | `onMappingError` | Only a mapper that threw or returned a malformed call. Never for a guard verdict. | `{ adapter, tool, errorClass, error }`; `request` only when opted in. | Paging the team that owns the integration, grouping mapper bugs. |
 | `onBlocked` | Every halt: a `blocked` refusal, an `undetermined` enforcement run, and (for compatibility) a mapping failure. | `{ adapter, kind, reason, call?, explanation }`. | Policy/operator alerting and audit trails. |
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCall,
@@ -95,7 +95,7 @@ The hook is isolated exactly like `onBlocked`: a synchronous throw or a rejected
 promise is swallowed (and reported to `blockedHookLogger` when supplied) and can
 never resume the halted action.
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCall: (request) => {
@@ -112,7 +112,7 @@ createLangChainGuardMiddleware({
 
 ## Observer hooks: never awaited, never unhandled
 
-`onDecision` and `onBlocked` are advisory. The adapters call them with a
+`onDecision`, `onBatchDecision`, and `onBlocked` are advisory. The adapters call them with a
 try/catch **and** attach a rejection handler when the callback returns a
 thenable, so an `async` sink is safe:
 
@@ -122,7 +122,7 @@ thenable, so an `async` sink is safe:
 - an observer failure can never turn a halt into an executed action, nor a pass
   into a refusal.
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 createLangChainGuardMiddleware({
   interceptor,
   toContractCall,
@@ -135,12 +135,29 @@ createLangChainGuardMiddleware({
 
 Without `blockedHookLogger` the SDK stays silent, exactly as before issue #314.
 
+### Batch decisions: onBatchDecision summary hook
+
+When using `toContractCalls` to check an ordered batch, `onDecision` fires once per call. For operators or telemetry pipelines requiring one single summary per action, supply optional `onBatchDecision`:
+
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
+createLangChainGuardMiddleware({
+  interceptor,
+  toContractCalls: (request) => mapBatch(request),
+  onBatchDecision: ({ adapter, kind, verdicts, calls, correlationId }) => {
+    // kind is "admissible" | "blocked" | "undetermined"
+    console.log(`Action on ${adapter} overall outcome: ${kind} (${calls.length} call(s))`);
+  },
+});
+```
+
+`onBatchDecision` fires once after the entire batch is checked, before the handler runs or the refusal is returned. A single-call mapping (`toContractCall` or a 1-element array) does not fire it. Callback errors are isolated and never awaited.
+
 ## Cancellation and timeouts
 
 Every adapter forwards `signal` and `timeoutMs` to the interceptor's
 `check()`/`checkBatch()`, with no framework dependency:
 
-```ts
+```ts no-check: fragment expects createGuardValidator from the surrounding example
 const controller = new AbortController();
 const validate = createGuardValidator({
   interceptor,
@@ -177,7 +194,7 @@ the SDK owns: the tool's own `execute` function (`ai` ≥ 4.1 / 5.x document
 exactly this "wrap the tool function" pattern; tested against that structural
 `Tool` shape).
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { createVercelAIGuard } from "stellar-agent-guard-sdk";
 
 const guard = createVercelAIGuard({
@@ -207,5 +224,10 @@ Verdict → halt semantics, shared across all three adapters:
 
 Throwing on refusal is deliberate here: the AI SDK renders a thrown tool error
 into its error stream, and a blocked call must not produce a tool *result* the
-model could read as success. `ai` is an optional peer capability — the adapter
-is written structurally, so the SDK takes no dependency on the `ai` package.
+model could read as success. Because the refusal error is thrown before entering
+the wrapped function body, `execute` never runs on a refusal — preventing unauthorized
+operations, unexpected side-effects, or un-policy-checked spend. `ai` is an optional peer
+capability — the adapter is written structurally, so the SDK takes no dependency on
+the `ai` package.
+
+See the [full runnable Vercel AI SDK example](../../examples/vercelai.ts) ([`examples/vercelai.ts`](../../examples/vercelai.ts)) for an end-to-end demonstration with both allowed and blocked tool invocations.

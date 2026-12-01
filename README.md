@@ -23,7 +23,7 @@
 
 **Non-custodial TypeScript SDK and pre-flight policy interception firewall for AI agents on Stellar.**
 
-An autonomous agent holding a wallet has a single point of failure: one prompt-injection or one buggy loop can drain it. Stellar Agent Guard makes that impossible on-chain — the agent's funds stay in its own smart account, and *every* transaction the account must authorize is intercepted by the contract's  and rejected pre-broadcast unless it satisfies the operator's installed policy: per-transaction spend caps, a rolling-window spend limit, recipient/asset allowlists, protocol allowlists, a pause switch, and a dead-man switch. This SDK provides the integration layer: pre-flight simulation interception, zero-broadcast fee estimation, agent-auth transaction signing, and dual-stream event telemetry for AI agent frameworks (LangChain, ElizaOS).
+An autonomous agent holding a wallet has a single point of failure: one prompt-injection or one buggy loop can drain it. Stellar Agent Guard makes that impossible on-chain — the agent's funds stay in its own smart account, and *every* transaction the account must authorize is intercepted by the contract's `__check_auth` and rejected pre-broadcast unless it satisfies the operator's installed policy: per-transaction spend caps, a rolling-window spend limit, recipient/asset allowlists, protocol allowlists, a pause switch, and a dead-man switch. This SDK provides the integration layer: pre-flight simulation interception, zero-broadcast fee estimation, agent-auth transaction signing, and dual-stream event telemetry for AI agent frameworks (LangChain, ElizaOS).
 
 **Status: Phase 2 complete — and the package is published.** [`stellar-agent-guard-sdk@0.1.1`](https://www.npmjs.com/package/stellar-agent-guard-sdk) is live on the npm registry (`npm install stellar-agent-guard-sdk`). All five enforcement scenarios were proven against live Stellar testnet (protocol 28) with real contract IDs, transaction hashes, and diagnostic events — evidence is recorded in [`tests/fixtures/integration-evidence.md`](tests/fixtures/integration-evidence.md). Phase 2 code is merged into `main` with green CI (`ci` status check). For historical release notes and publish pipeline reconciliation, see [`docs/publishing-history.md`](docs/publishing-history.md).
 
@@ -299,7 +299,7 @@ This version introduces **branded types** to distinguish contract addresses (C..
 
 **Type Guards:**
 
-```ts
+```ts no-check: fragment expects userInput from the surrounding example
 import {
   isContractAddress,    // Validates C... addresses
   isAccountAddress,     // Validates G... addresses
@@ -321,7 +321,7 @@ This version introduces **branded types** to distinguish contract addresses (C..
 
 **Type Guards:**
 
-```ts
+```ts no-check: fragment expects userInput from the surrounding example
 import { 
   isContractAddress,    // Validates C... addresses
   isAccountAddress,     // Validates G... addresses
@@ -351,7 +351,7 @@ Pre-flight policy interception makes an intentional asymmetric distinction betwe
 | Pre-flight verdict / condition | `check(call)` outcome | `assertAllowed(call)` outcome | Notes |
 | :--- | :--- | :--- | :--- |
 | **Admissible** | Returns `{ allowed: true, kind: "admissible", ... }` | Returns `PreFlightDecision & { allowed: true }` | Green light; tool/call permitted. |
-| **Blocked** (`reason`) | Returns `{ allowed: false, kind: "blocked", reason, ... }` | Throws `GuardBlockedError` | Policy refusal (cap, recipient, pause, etc.); inspect `.reason`, `.code`, `.call`. |
+| **Blocked** (`reason`) | Returns `{ allowed: false, kind: "blocked", reason, ... }` | Throws `GuardBlockedError` | Policy refusal or account-state refusal; inspect `.reason`, `.code`, `.call`. See [Reason codes](docs/reason-codes.md). |
 | **Undetermined** | Returns `{ allowed: false, kind: "undetermined", detail, error? }` | Throws `GuardUndeterminedError` | Fail-closed: guard could not evaluate (e.g. unpriceable fee); underlying `.cause` preserved. |
 | **Transport / Network Error** (generic `Error`) | Returns `{ allowed: false, kind: "undetermined", ... }` | Throws `GuardUndeterminedError` | Raw transport error never escapes; wrapped with original error preserved on `.cause`. |
 | **Invalid Input** (malformed call) | Throws `InvalidInputError` | Throws `InvalidInputError` | Programmer error: synchronous validation failure, zero RPC round-trips. |
@@ -362,30 +362,16 @@ Adapter factories validate their options **synchronously at construction time**,
 
 ### Fidelity & limits
 
-Pre-flight simulation is a prediction made against one ledger snapshot, not a settlement guarantee. These are the four known limitations of that prediction, each with the mitigation the SDK applies and the residual risk that remains. Every claim is pinned to the function that implements it so a reviewer can check it rather than trust it.
+Pre-flight simulation is a prediction made against one ledger snapshot, not a settlement guarantee. Four limits are known — window state moving between `check` and broadcast, the fee market moving, simulation not executing return-value-dependent effects, and approximated batch semantics — plus the opt-in cache's staleness caveat.
 
-1. **Window state can move between `check` and broadcast (concurrent spenders).**
-   - *Mitigation:* `PreFlightInterceptor.check()` never broadcasts; it calls `enforceCall()` (`src/invoke.ts`) to run the guard's real `__check_auth` against live ledger state, which is what makes a refusal free. Under `invoke()`, `withAccountQueue()` (`src/invoke.ts`) serializes fetch → build → submit per source account, and the committed contract re-evaluates the rolling window atomically. If the window moved anyway, the post-inclusion refusal is still reported as `blocked` with `charged: true` (`src/invoke.ts`).
-   - *Residual risk:* a spender that does not route through this SDK's queue, or that uses a different source account, can consume the window after an `admissible` verdict; the transfer can then be refused on-chain and, when it reaches inclusion, charged. The optional cache reuses verdicts within one ledger, so a cached `admissible` can be staler than one admitted transfer (`src/preflight.ts`).
-
-2. **The fee market can move (fee-bump).**
-   - *Mitigation:* `CostPreChecker.checkWithCost()` and `costOf()` (`src/cost.ts`) derive the quote from the same enforced simulation that produced the verdict, so price and verdict never describe two snapshots, and `feeBreakdown()` uses the same `INCLUSION_FEE` the submitted envelope declares (`src/tx.ts`).
-   - *Residual risk:* Soroban fees are dynamic and the SDK does not implement fee-bump handling. A fee-bump or an inclusion/base-fee change between simulation and broadcast can move the real price. `maxFeeStroops` in `CostPreChecker` is a pre-flight ceiling, not a network guarantee.
-
-3. **Simulation does not execute — return-value-dependent effects are invisible.**
-   - *Mitigation:* the enforced simulation runs the real `__check_auth` (Step 3 of `enforceCall()`, `src/invoke.ts`), and refusals are recovered from simulation diagnostics by `reasonFromDiagnosticEvents()` (`src/invoke.ts`) and `decodeAuthDecision()` (`src/events.ts`) even though a rolled-back block never commits to a ledger.
-   - *Residual risk:* simulation rolls back its writes; it cannot reveal effects that depend on a return value or on state another call would produce (an oracle price, a swap quote, a balance read mid-transaction). Such a call can be `admissible` pre-flight and still behave differently on-chain. Telemetry `telemetryFromDecision()` (`src/telemetry.ts`) observes the decision event, not the call's return value.
-
-4. **Multi-context batch semantics are approximated (batch).**
-   - *Mitigation:* `PreFlightInterceptor.checkBatch()` and `preflightBatch()` (`src/preflight.ts`) simulate each call in sequence with staged window accounting, so a call that passes in isolation but pushes cumulative spend past `window_cap` is reported `blocked` with `window_cap_exceeded`.
-   - *Residual risk:* it is sequential single-call simulation, not atomic batch simulation. State mutations between calls other than guard window spend are not observed, intra-batch window expiry is not modelled, and `totalEstimatedResourceFee` is the sum of per-call estimates rather than one envelope's fee (`src/preflight.ts:571`). The intended fix is to route to a contract-side `check_batch` once it lands, keeping this sequential staging as the fallback.
+Each one is spelled out, with the implementing function, the test that pins it, the residual risk and what to do instead, in [Simulation fidelity: decision table](docs/api/interceptor.md#simulation-fidelity-decision-table). Two are unfixable client-side: a third-party spender can move the window, and the fee market can move before broadcast — both can be bounded but never eliminated. Batch atomicity needs a contract-side `check_batch`.
 
 ### Optional simulation-result cache
 
 `PreFlightInterceptor` always performs a fresh simulation by default. For agent
 loops that repeatedly check the same call, caching can be enabled explicitly:
 
-```ts
+```ts no-check: fragment expects PreFlightInterceptor from the surrounding example
 const interceptor = new PreFlightInterceptor({
   server,
   networkPassphrase,
@@ -430,7 +416,7 @@ account-state changes.
 
 ### Cost Pre-Checking with Policy Context
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 import { CostPreChecker } from "stellar-agent-guard-sdk";
 
 const checker = new CostPreChecker({
@@ -475,18 +461,39 @@ Supplying both, or neither, throws `InvalidInputError` (a `TypeError`, rules
 before any RPC. A telemetry listener used only for local state (counters,
 `recent()`, no `guard`) needs no transport.
 
+**HTTPS is required for `url`.** A URL must be an absolute `http://` or
+`https://` URL (rule `http-or-https-required`). Plain HTTP is allowed only for
+`localhost`, `127.0.0.1` and `[::1]` — the SDK then passes `allowHttp: true` to
+`rpc.Server` so local development works without extra options. Any other HTTP
+host fails at construction with rule `https-required-for-remote-rpc`: credentials
+and signed envelopes must not travel in plaintext. For a trusted non-local host
+(for example a container name on a private network), opt out explicitly with
+`allowInsecureHttp: true`; any other value (including `false` or a truthy string)
+is rejected with rule `exactly-true`. Injected `server` instances are used
+verbatim — configure their transport before passing them in.
+
 ```ts
 import { rpc } from "@stellar/stellar-sdk";
-import { PreFlightInterceptor } from "stellar-agent-guard-sdk";
+import { PreFlightInterceptor, type PreFlightInterceptorOptions } from "stellar-agent-guard-sdk";
+
+declare const config: Pick<PreFlightInterceptorOptions, "networkPassphrase" | "guard" | "agent" | "source">;
 
 // Proxy / auth setup happens *before* the Server is constructed, then it is passed in.
 const server = new rpc.Server("https://rpc.example.com", {
   headers: { Authorization: `Bearer ${process.env.RPC_TOKEN}` },
 });
-const guard = new PreFlightInterceptor({ server, networkPassphrase, guard, agent, source });
+const guard = new PreFlightInterceptor({ ...config, server });
 
 // Or let the SDK build it from a URL:
-const guard2 = new PreFlightInterceptor({ url: "https://soroban-testnet.stellar.org", networkPassphrase, guard, agent, source });
+const guard2 = new PreFlightInterceptor({ ...config, url: "https://soroban-testnet.stellar.org" });
+
+// Plain HTTP is local-only unless the operator opts out explicitly:
+const local = new PreFlightInterceptor({ ...config, url: "http://localhost:8000" });
+const privateContainer = new PreFlightInterceptor({
+  ...config,
+  url: "http://soroban-rpc:8000",
+  allowInsecureHttp: true,
+});
 ```
 
 What `@stellar/stellar-sdk` 17 supports (from `lib/esm/rpc/server.d.ts`, 17.0.1):
@@ -511,7 +518,7 @@ Time-dependent operations (cache TTL, transaction polling) support optional `Clo
 
 **For tests**, use `FakeClock` to control time:
 
-```ts
+```ts no-check: test runner and fixture setup omitted
 import { FakeClock, PreFlightInterceptor } from "stellar-agent-guard-sdk";
 
 test("cache entry expires", async () => {
@@ -552,7 +559,7 @@ exactly as before — the hook is pure observability and writes nothing itself
 (what you do with the events is up to you; for the SDK's own diagnostics see
 [Optional logging](#optional-logging-the-sdk-is-silent-unless-you-ask)):
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({
   server,
   source,
@@ -587,7 +594,7 @@ identical stage names.
 
 The LangChain adapter exposes the same capability:
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 const middleware = createLangChainGuardMiddleware({
   interceptor,
   toContractCall: (request) => (/* ... */),
@@ -615,7 +622,7 @@ config that has a decision point — `PreFlightInterceptor`, `CostPreChecker`,
 logger. Each call gets a complete message plus optional structured detail, so a
 logger that ignores the detail still reads well:
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { PreFlightInterceptor } from "stellar-agent-guard-sdk";
 
 const interceptor = new PreFlightInterceptor({
@@ -647,7 +654,7 @@ When deploying fleets of hundreds or thousands of autonomous agents derived from
 
 `GuardTelemetryListener.watch()` defaults to `jitter: 'full'`, which uniformly randomizes each poll delay in `[intervalMs * (1 - j), intervalMs]` with `j = 0.2` (a 20% variance window). This breaks lockstep fleet synchronization while keeping polling responsive and bounded. Deterministic fixed interval cadence can be restored when needed by specifying `jitter: 'none'`.
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 // Follow event telemetry with full jitter (default)
 for await (const events of listener.watch({
   pollIntervalMs: 5_000,
@@ -669,7 +676,7 @@ instead of letting the stream race ahead with pages nobody has consumed — no
 unbounded memory growth, no unconsumed rate-limit burn. A consumer that stops
 pulling stops the fetches once the bound is reached.
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 for await (const events of listener.watch({
   maxBufferedPages: 0, // strict consumer-paced polling: one page fetched per pull
 })) {
@@ -694,7 +701,7 @@ poll, and during the delay between polls. The default delay's timer is cleared
 on abort, so a stopped listener leaves no open handle behind for a Node process
 or a test suite to hang on.
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 const controller = new AbortController();
 for await (const events of listener.watch({ signal: controller.signal })) {
   handle(events);
@@ -736,10 +743,10 @@ two optional caller-owned bounds on the RPC calls they make:
 - `deadlineMs?: number` — **`invoke()`**: one overall budget for the whole
   action. Expiry is fail-closed and reported as an `RpcTimeoutError` with
   `deadline: true`; it can never become an `allowed` outcome. Pass `clock` to
-  make the accounting deterministic in tests. See `docs/api/invoke-pipeline.md`.
-  ⚠️ `checkBatch()` accepts and validates `deadlineMs` but does not currently
-  enforce it; bound a batch with `signal` (for example `AbortSignal.timeout(ms)`)
-  and `timeoutMs`.
+  make the accounting deterministic in tests. See [`docs/api/invoke-pipeline.md`](docs/api/invoke-pipeline.md) and its [Pipeline State Machine](docs/api/invoke-pipeline.md#pipeline-state-machine).
+  `checkBatch()` enforces it as one absolute budget for the whole batch: once it
+  is spent, no further call starts and every unfinished call is a fail-closed
+  `undetermined` verdict carrying an `RpcTimeoutError` with `deadline: true`.
 
 **Concurrent identical checks are coalesced.** `PreFlightInterceptor` shares one
 in-flight discovery/enforcement run when the same call and config are checked at
@@ -763,7 +770,7 @@ questions:
 | `checkBatch()` | `undetermined` verdicts for the call in flight and for every call that never started; the completed verdicts keep their own kind |
 | `invoke()` | `invoke`'s `error` **outcome** (`outcome.error instanceof RpcTimeoutError`) — the pipeline never reached broadcast |
 
-```ts
+```ts no-check: fragment expects interceptor from the surrounding example
 const decision = await interceptor.check(call, { timeoutMs: 5_000 });
 if (decision.kind === "undetermined" && decision.error instanceof RpcTimeoutError) {
   // Fail closed: the guard could not be reached in time.
@@ -789,13 +796,13 @@ Plug-and-play middleware intercepts agent actions before tools are executed:
   - LangChain: [`createLangChainGuardMiddleware`](docs/examples/langchain.md) wraps tool calls using `AgentMiddleware.wrap_tool_call`. If the guard refuses (`blocked`) or the verdict is `undetermined`, execution is halted client-side with a formatted `ToolMessage` carrying the contract reason code and explanation (fails closed). The tool handler never runs, avoiding network submission fees. See the [full runnable LangChain example](docs/examples/langchain.md) ([`examples/langchain.ts`](examples/langchain.ts)).
   - ElizaOS: [`createGuardValidator`](docs/examples/elizaos.md) and [`guardAction`](docs/examples/elizaos.md) compose pre-flight simulation into `Action.validate`. Refused (`blocked`) and `undetermined` actions both return boolean `false` (fails closed), excluding them from candidate execution. See the [full runnable ElizaOS example](docs/examples/elizaos.md) ([`examples/elizaos.ts`](examples/elizaos.ts)).
   - MCP: [`guardMcpToolHandler`](docs/examples/mcp.md) wraps a Model Context Protocol tool handler (`registerTool` / `tool` / `setRequestHandler(CallToolRequestSchema)`), and [`guardMcpCallTool`](docs/examples/mcp.md) wraps a client's `callTool` before the request leaves the process. A refusal is returned as an `isError: true` result and the tool body never runs. See [the MCP integration example](docs/examples/mcp.md).
-  - Vercel AI SDK: [`createVercelAIGuard`](docs/api/framework-adapters.md) wraps a tool's own `execute` function — the earliest pre-execution point the `ai` package exposes. `admissible` → the tool runs; `blocked` → `GuardBlockedError` thrown before `execute`; `undetermined` → `PreFlightUndeterminedError` thrown before `execute` (fail-closed, matching the other adapters' refusal behavior). Written structurally against the `Tool` shape, so `ai` stays an optional peer, not a dependency.
+  - Vercel AI SDK: [`createVercelAIGuard`](docs/api/framework-adapters.md#vercel-ai-sdk) wraps a tool's own `execute` function — the earliest pre-execution point the `ai` package exposes. `admissible` → the tool runs; `blocked` → `GuardBlockedError` thrown before `execute`; `undetermined` → `PreFlightUndeterminedError` thrown before `execute` (fail-closed, matching the other adapters' refusal behavior). Crucially, `execute` never runs on a refusal. Written structurally against the `Tool` shape, so `ai` stays an optional peer, not a dependency. See the [full runnable Vercel AI SDK example](examples/vercelai.ts) ([`examples/vercelai.ts`](examples/vercelai.ts)).
 
 #### Operator alerting on every halt (`onBlocked`)
 
 A refusal is visible to the agent (its tool result says so), but not to the human watching dashboards — telemetry is a separate opt-in. Every adapter takes an optional `onBlocked` callback that fires once per halt, so a refusal can be wired to a webhook, log, or alert channel:
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 const middleware = createLangChainGuardMiddleware({
   interceptor,
   toContractCall,
@@ -813,7 +820,7 @@ A guard refusal and a broken mapper both halt, but they are not the same event. 
 
 A tool that performs several guarded contract calls can map the whole action with the additive `toContractCalls` mapper instead of `toContractCall`. The complete ordered batch is checked before the handler runs; if any call is blocked or undetermined, the action is refused and no handler side effect occurs (all-or-nothing). `onDecision` receives every per-call verdict in order, and a batch halt's `onBlocked` payload also carries `calls` and `verdicts`:
 
-```ts
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
 const middleware = createLangChainGuardMiddleware({
   interceptor,
   toContractCalls: (request) => [approveCall, swapCall],
@@ -830,7 +837,7 @@ const middleware = createLangChainGuardMiddleware({
 
 Rather than re-typing a policy literal, start from the SDK's frozen, deny-all baseline and add only what your agent needs:
 
-```ts
+```ts no-check: fragment expects TOKEN from the surrounding example
 import { DEFAULT_GUARD_POLICY, policyToScVal, validateGuardPolicy, type ReadonlyPolicyConfig } from "stellar-agent-guard-sdk";
 
 const policy: ReadonlyPolicyConfig = {
@@ -860,6 +867,7 @@ Unlike fail-fast validators, `validateGuardPolicy` returns **all** failures at o
 
 ```ts
 import {
+  unsafeAccountAddress,
   validateGuardPolicy,
   type PolicyConfig,
   type PolicyFailure,
@@ -871,7 +879,7 @@ const draftPolicy: PolicyConfig = {
   window_cap: 50_000n,
   assets: [],              // Empty assets vector is a no-op
   protocols: [],
-  recipients: ["GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH"],
+  recipients: [unsafeAccountAddress("GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH")],
   allow_any_recipient: false,
   active_from: 1000n,
   active_until: 500n,      // Inverted active window (active_until <= active_from)
@@ -885,13 +893,19 @@ const failures: PolicyFailure[] = validateGuardPolicy(draftPolicy, {
 
 if (failures.length > 0) {
   for (const failure of failures) {
-    console.error(`[${failure.rule}] at ${failure.field}: ${failure.message}`);
+    console.error(`[${failure.rule}] at ${failure.path}: ${failure.message}`);
+    console.error(`Fix: ${failure.remediation}`);
   }
   // Safe-exit before encode or broadcast
 } else {
   // Proceed with policyToScVal(draftPolicy) and broadcast
 }
 ```
+
+Every failure also carries a one-sentence `remediation` derived from its stable
+`rule` id and field path, so a form can show the fix without a lookup table.
+`rule`, `path` and `message` are unchanged; the map is exported as
+`POLICY_RULE_REMEDIATIONS` with the helper `policyRuleRemediation(rule, path)`.
 
 #### Loading a policy from a JSON file (Node only)
 
@@ -919,6 +933,34 @@ try {
 }
 ```
 
+#### Durable telemetry cursors and event logs (Node only)
+
+The same `stellar-agent-guard-sdk/fs` subpath ships two durable sinks for the telemetry listener, so a restart does not re-read from the caller's start ledger and an audit trail does not need custom file plumbing:
+
+```ts no-check: fragment expects server from the surrounding example
+import { GuardTelemetryListener } from "stellar-agent-guard-sdk";
+import { JsonFileCursorStore, createJsonLinesWriter } from "stellar-agent-guard-sdk/fs";
+
+const cursorStore = new JsonFileCursorStore({ path: "guard-cursors.json" });
+const listener = new GuardTelemetryListener({
+  server,
+  guard: GUARD_ID,
+  cursorStore,
+  // One instance serves both streams: entries are scoped by stream.
+  failedTxCursorStore: cursorStore,
+  buffer: { max: 200 }, // opt in to recent()/recentJsonLines()
+});
+
+const writer = createJsonLinesWriter({ path: "guard-events.jsonl", maxBytes: 5_000_000 });
+for (const event of listener.recent()) await writer.write(event);
+await writer.close();
+```
+
+- `JsonFileCursorStore` is a `CursorStore` backed by one JSON object keyed by cursor scope (`network` + `guard` + `stream`). It loads lazily, treats a missing file as empty, writes atomically via temp file + rename, and never rewrites an unchanged cursor. Corrupt JSON throws `PolicyFileReadError` naming the path unless `recoverCorrupt: true` opts into starting over.
+- `createJsonLinesWriter({ path, maxBytes?, maxFiles?, fsync? })` appends one `serializeEventRecord()` line per event, rotates by size with a bounded retained history (`maxFiles`, default 3), serializes concurrent writes so lines never interleave, and exposes `write(event)`, `flush()`, `close()` and `count`. The file contains decoded event data — never secrets or the opt-in `raw` payload.
+
+Both are Node-only: import them from the subpath, never from the browser-safe root entry.
+
 ### Policy encode/decode round trip
 
 `decodePolicy` is the canonical read-side counterpart to `policyToScVal`. It returns
@@ -930,6 +972,8 @@ wrongly typed fields with a path-bearing `PolicyDecodeError`.
 import {
   decodePolicy,
   policyToScVal,
+  unsafeAccountAddress,
+  unsafeContractAddress,
   type PolicyConfig,
 } from "stellar-agent-guard-sdk";
 
@@ -937,14 +981,14 @@ const policy: PolicyConfig = {
   per_tx_cap: 1_000n,
   window_secs: 60n,
   window_cap: 150n,
-  assets: ["CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB"],
+  assets: [unsafeContractAddress("CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB")],
   protocols: [
     {
-      contract: "CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB",
+      contract: unsafeContractAddress("CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB"),
       fns: ["transfer"],
     },
   ],
-  recipients: ["GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH"],
+  recipients: [unsafeAccountAddress("GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH")],
   allow_any_recipient: false,
   active_from: 0n,
   active_until: 0n,
@@ -970,7 +1014,7 @@ then returns the verdict, diagnostics, network-derived fees, and per-stage timin
 stops before final transaction assembly and cannot call `sendTransaction`, so its result
 has no transaction hash or submission object.
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { invoke } from "stellar-agent-guard-sdk";
 
 const debug = await invoke({
@@ -1037,7 +1081,7 @@ An agent firing dozens of tool calls at once used to open dozens of simultaneous
 - `maxConcurrentSimulations` (default **4**) caps simulations in flight; the rest queue first-in first-out, and the queue wait counts toward each check's `signal` / `timeoutMs`.
 - A 429 waits **once** (the server's `Retry-After` when sent, else `rateLimit.backoffMs`, default 500 ms, never more than `rateLimit.maxBackoffMs`, default 5 s) and retries once. If it is limited again the verdict is `undetermined` with `cause: "rate_limited"` and a `RateLimitedError`.
 
-```ts
+```ts no-check: fragment expects PreFlightInterceptor from the surrounding example
 const interceptor = new PreFlightInterceptor({
   // …
   maxConcurrentSimulations: 2, // public RPC with a tight limit: lower it
@@ -1057,7 +1101,7 @@ class to its stage, meaning, retry and fail-closed behaviour, and first fix.
 `invoke()` remains result-oriented: inspect `outcome.error` with `instanceof`
 when `outcome.kind === "error"`.
 
-```ts
+```ts no-check: fragment expects outcome from the surrounding example
 import {
   BroadcastError,
   GuardError,
@@ -1077,6 +1121,14 @@ if (outcome.kind === "error") {
   }
 }
 ```
+
+For a quick advisory check, `isRetryable(error)` and `isFailClosed(error)` classify
+any value without throwing. They cover the documented stale-ledger,
+sequence-collision, min-fee and rate-limit retryable classes, and treat
+`GuardUndeterminedError` plus wrapped transport failures as fail-closed while
+never classifying a policy block that way. They do **not** replace narrowing
+`outcome.kind` or checking `retry.exhausted`; the full table is in
+[the troubleshooting error-class catalog](docs/troubleshooting.md#advisory-error-predicates).
 
 A pipeline stage that throws — a dropped RPC connection, say — is reported the same way:
 as `kind: "error"` carrying the original error as the typed error's `cause`, never as a
@@ -1100,7 +1152,7 @@ documented above. Non-dry-run callers keep their existing outcome shapes.
 
 The SDK signs and submits the guard's `heartbeat()` itself — the same custom-account authorization path `invoke()` uses — so a TypeScript agent needs no separate tool for its one routine action. This is the primary path; the contracts repo's `agent-tx` Rust binary remains a CLI alternative.
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { heartbeat, HeartbeatBlockedError } from "stellar-agent-guard-sdk";
 
 try {
@@ -1121,7 +1173,7 @@ try {
 
 An agent that stops heartbeating freezes. `startHeartbeat` schedules the `heartbeat()` calls and makes the failure modes visible instead of silent — an ad-hoc `setTimeout` loop drops a beat on an event-loop stall and turns an RPC blip into an unhandled rejection.
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { startHeartbeat } from "stellar-agent-guard-sdk";
 
 const hb = await startHeartbeat({
@@ -1152,7 +1204,7 @@ if (!stop.settled) logger.warn(`heartbeat stop ${stop.reason}`);
 
 A failed heartbeat used to wait for the next fixed interval, so an RPC outage that landed near the grace boundary could freeze the account even after connectivity returned. `retry` adds a bounded, jittered recovery:
 
-```ts
+```ts no-check: fragment expects startHeartbeat from the surrounding example
 const hb = await startHeartbeat({
   server,
   guard: GUARD_ID,
@@ -1228,7 +1280,7 @@ Present only when you opt in. Entries are also discarded whenever the observed l
 | `onStep` | `(step: InvokeStepEvent) => void` | none | Forwarded to each call's `check()`. |
 | `signal` | `AbortSignal` | none | ⚠️ Forwarded to each call's `check()`: once it fires, every remaining call returns a fail-closed `undetermined` verdict without issuing an RPC. It does **not** bound the initial `Policy`/`Window` ledger reads; supply `policy` and `initialWindowSpent` to avoid them. |
 | `timeoutMs` | `number` | `DEFAULT_RPC_TIMEOUT_MS` (30 000 ms), per call | Forwarded to each `check()`; a fired timeout makes that call `undetermined` and the batch continues. |
-| `deadlineMs` | `number` | none | Validated (must be positive and finite, otherwise `RangeError`). ⚠️ **Not currently enforced** in `checkBatch()`: the value is checked but no overall budget is applied. Bound a batch with `signal` (e.g. `AbortSignal.timeout(ms)`) and `timeoutMs` until it is. |
+| `deadlineMs` | `number` (> 0) | none | One absolute budget for the whole batch, measured on the injected `clock`. Once spent, no further call starts and every unfinished call is a fail-closed `undetermined` verdict carrying an `RpcTimeoutError` with `deadline: true`. A batch that exceeds its deadline is never `admissible`. `timeoutMs` stays per-call, capped by the remaining budget. |
 
 #### `CostPreCheckConfig` (`new CostPreChecker(config)`)
 
@@ -1313,15 +1365,17 @@ Every caller-controlled option is validated before any signing or RPC; a bad val
 | `pollAttempts` | `number` (integer ≥ 1) | `20` | Status polls after a broadcast. ⚠️ Exhausting them returns the `pending` outcome: the transaction was accepted but not confirmed. Do not rebroadcast without `server.getTransaction(hash)`. |
 | `pollIntervalMs` | `number` (≥ 0) | `3000` | Delay between status polls. |
 | `pollOptions` | `{ pollAttempts?, pollIntervalMs? }` | none — the top-level values apply | Nested spelling of the two poll options; must agree with the top-level values when both are set. |
-| `feeBump` | `FeeBumpConfig` | `maxAttempts: 3`, `feeMultiplier: 2`, `initialInclusionFee: 100n` | Bounded fee-increase retry on minimum-fee broadcast rejections. Every attempt is re-simulated and re-enforced by the guard. `maxAttempts` is an integer ≥ 1, `feeMultiplier` is finite and > 1, and `initialInclusionFee` accepts a positive `bigint` or base-10 integer string in stroops. |
+| `feeBump` | `FeeBumpConfig` | `maxAttempts: 3`, `feeMultiplier: 2`, `initialInclusionFee: 100n` | Bounded fee-increase retry on minimum-fee broadcast rejections. Every attempt is re-simulated and re-enforced by the guard. `maxAttempts` is an integer ≥ 1, `feeMultiplier` is finite and > 1, `initialInclusionFee` accepts a positive `bigint` or base-10 integer string in stroops, and optional `maxInclusionFee` (same shapes, greater than the initial fee) is a hard ceiling: a breach returns an `error` outcome carrying `FeeCapExceededError` without broadcasting the over-cap transaction. |
 | `maxRetries` | `number` (integer ≥ 0) | none — each retry class keeps its own budget | Overall cap across retry classes; `0` means a single attempt. The tighter of this and a per-class budget wins. |
 | `fee` | `bigint \| string` | `100` stroops (`INCLUSION_FEE`) | Inclusion fee for the envelope; set internally on fee-bump retries. |
 | `signal` | `AbortSignal` | none | ⚠️ An aborted run stops at the next RPC boundary and returns the `error` outcome carrying `RpcTimeoutError`; an already-aborted signal issues no RPC. The in-flight HTTP request itself is not cancelled. |
 | `timeoutMs` | `number` (≥ 0) | `DEFAULT_RPC_TIMEOUT_MS` (30 000 ms) per RPC call | ⚠️ A fired timeout is the same fail-closed `error` outcome as an abort. `0` disables the per-call timeout (a `deadlineMs` still applies). |
+| `authRefreshMarginLedgers` | `number` (integer ≥ 0) | `DEFAULT_AUTH_REFRESH_MARGIN_LEDGERS` (5) | Ledger margin below which a signed auth entry is rebuilt and re-signed before the enforced simulation. The check reads the current ledger once after signing; a comfortable entry is not re-signed, and `0` disables the check. A failed refresh is a fail-closed `error` outcome carrying `AuthRefreshError`. |
 | `deadlineMs` | `number` (> 0) | none — only the per-call `timeoutMs` applies | ⚠️ One budget for discovery, signing, simulation, retry backoff, broadcast and polling. Expiry is fail-closed (`RpcTimeoutError` with `deadline: true`), even after the guard approved the call; a dry run reports `undetermined`. |
 | `clock` | `Clock` | `systemClock` | Time source for deadline accounting and poll/backoff delays. Must have `now()` and `sleep()`. |
 | `onStep` | `(step: InvokeStepEvent) => void` | none | One event per stage attempt (probe → sign → simulate → broadcast). Exceptions are isolated. |
 | `onSubmitted` | `(event: SubmissionAcceptedEvent) => void` | none | Called once with the network's answer to the broadcast, before polling, so the transaction hash survives a failed poll. |
+| `onQueue` | `(event: InvokeQueueEvent) => void` | none | Per-source-account queue observability: `waiting` on join, `acquired` when the call runs, with `source`, `depth`, `waitedMs`, `acquired`. Isolated like `onStep`. Counters belong to the `rpc.Server` object's queue state, so `invokeQueueStats(server)` reports only that server's accounts and `invokeQueueStats()` sums the live server contexts in this process — the queue is per server object and process, never global. |
 | `logger` | `GuardLoggerInput` | none — silent | Stage attempts and retries at `debug`, a refusal at `info`, no-verdict outcomes at `warn`. Never changes behaviour. |
 
 ### Interception & Execution
@@ -1329,7 +1383,8 @@ Every caller-controlled option is validated before any signing or RPC; a bad val
 - `PreFlightInterceptor`
   - `constructor(options: PreFlightInterceptorOptions)` — Every option, default and safety note: [Constructor options](#preflightinterceptoroptions-alias-of-preflightconfig). Pass `cache: { ttlMs }` or `cache: { ttlLedgers }` to opt into the short-lived cache; omit it for fresh simulations. Concurrent identical `check()` calls share one in-flight run by default; pass `coalesceInFlight: false` to disable that.
   - `check(call: ContractCall, options?: PreFlightCheckOptions): Promise<PreFlightDecision>` — Returns `admissible | blocked | undetermined` without throwing or broadcasting. `options.signal` / `options.timeoutMs` bound the RPC calls it makes; a fired bound returns the fail-closed `undetermined` verdict carrying a typed `RpcTimeoutError` — see [Bounding a check or an invoke](#bounding-a-check-or-an-invoke-signal-and-timeoutms).
-  - `checkBatch(calls: ContractCall[], options?: CheckBatchOptions): Promise<PreFlightBatchDecision>` — Returns one verdict per call with all-or-nothing `admissible` semantics. `options.signal` is forwarded to every call, so once it fires each remaining call is reported as `undetermined` without an RPC; `options.timeoutMs` stays per-call. `options.deadlineMs` is validated but not currently enforced — see [`CheckBatchOptions`](#checkbatchoptions-checkbatch--assertbatchallowed).
+  - `simulateForDiagnostics(call: ContractCall, options?: SimulationDiagnosticsOptions): Promise<SimulationDiagnostics>` — Runs the same probe and enforced simulation as `check()` but returns no verdict: `authoritative` is always `false`, and the result carries decoded guard events, resource usage and the resource fee, or the typed error. `includeRaw` opts into retaining raw event payloads. Nothing is signed for submission, broadcast or cached. See [Troubleshooting](docs/troubleshooting.md).
+  - `checkBatch(calls: ContractCall[], options?: CheckBatchOptions): Promise<PreFlightBatchDecision>` — Returns one verdict per call with all-or-nothing `admissible` semantics. `options.signal` is forwarded to every call, so once it fires each remaining call is reported as `undetermined` without an RPC; `options.timeoutMs` stays per-call, while `options.deadlineMs` is one absolute budget for the whole batch; once spent, no further call starts and unfinished calls are fail-closed `undetermined` verdicts — see [`CheckBatchOptions`](#checkbatchoptions-checkbatch--assertbatchallowed).
   - `assertAllowed(call: ContractCall): Promise<PreFlightDecision & { allowed: true }>` — Evaluates a call and returns the admissible decision, or throws `GuardBlockedError` (on policy block) or `GuardUndeterminedError` (on undetermined/transport failure). Never lets a raw transport error escape.
   - `assertBatchAllowed(calls: ContractCall[], options?: CheckBatchOptions): Promise<PreFlightBatchDecision & { admissible: true }>` — Batch throw-on-refusal form. Returns the batch decision if all calls are admissible, or throws `GuardBlockedError` on the first blocked call or `GuardUndeterminedError` on an undetermined call or transport failure.
   - `invalidate(call?: ContractCall): void` — Clears all cached decisions or only entries for one call.
@@ -1353,7 +1408,7 @@ source of truth, and it is what a `maxFeeStroops` ceiling is compared against.
 money-adjacent output in a security tool is not acceptable) and with no trailing
 zeros:
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { startHeartbeat } from "stellar-agent-guard-sdk";
 
 const hb = await startHeartbeat({
@@ -1384,7 +1439,7 @@ if (!stop.settled) logger.warn(`heartbeat stop ${stop.reason}`);
 
 A failed heartbeat used to wait for the next fixed interval, so an RPC outage that landed near the grace boundary could freeze the account even after connectivity returned. `retry` adds a bounded, jittered recovery:
 
-```ts
+```ts no-check: fragment expects startHeartbeat from the surrounding example
 const hb = await startHeartbeat({
   server,
   guard: GUARD_ID,
@@ -1448,7 +1503,7 @@ one-shot form.
 
 A consumer that wants "the last N decisions, right now" — a dashboard panel, an agent status endpoint — can opt into a bounded in-memory window instead of maintaining its own store:
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { GuardTelemetryListener } from "stellar-agent-guard-sdk";
 
 const listener = new GuardTelemetryListener({
@@ -1473,7 +1528,7 @@ What it returns is a **detached snapshot**: the array, the events in it, their d
 
 When a decoded verdict looks wrong, attach the **undecoded source event** to the SDK bug report. Decoding discards it by default — the raw payload carries XDR `ScVal`s and host-shaped objects, and retaining one per event is a memory decision — so it is opt-in:
 
-```ts
+```ts no-check: fragment expects GuardTelemetryListener from the surrounding example
 // Committed feed: opt in on the listener.
 const listener = new GuardTelemetryListener({ server, guard: GUARD_ID, includeRaw: true });
 
@@ -1513,7 +1568,7 @@ explainReason("paused", undefined, { paused: "Agent paused by the operator." });
 
 `serializeEvent(event)` gives you one canonical JSON line per event, so a log pipeline gets a stable, diffable record with no logger dependency in the SDK:
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 import { serializeEvent } from "stellar-agent-guard-sdk";
 
 for await (const event of listener.watchAll({ diagnostics })) {
@@ -1579,7 +1634,30 @@ if (!result.ok) {
 }
 ```
 
-`verifyGuardWasm` hashes with WebCrypto (`crypto.subtle`), so the identical call runs in Node and in the browser and needs no extra dependency. It is async, because `crypto.subtle.digest` is. `GUARD_WASM_HASH` is exported if you need the constant on its own.
+`verifyGuardWasm` is the buffered convenience wrapper: it holds the whole artifact
+in memory, feeds it through the dependency-free incremental SHA-256 in `src/hash.ts`
+and returns `{ ok, expected, actual }` with both hashes even on a mismatch. Use
+`verifyGuardWasmStream` for large artifacts; it accepts any async iterable of byte
+chunks and keeps SDK memory bounded to constant hasher state plus the chunk the
+caller yielded (set `chunkSize`, and yield chunks of at most that size, to bound
+end-to-end memory):
+
+```ts
+import { createReadStream } from "node:fs";
+import { verifyGuardWasmStream } from "stellar-agent-guard-sdk";
+
+const result = await verifyGuardWasmStream(createReadStream("guard.wasm"), {
+  chunkSize: 64 * 1024,
+});
+if (!result.ok) {
+  throw new Error(`WASM mismatch: got ${result.actual}, expected ${result.expected}`);
+}
+```
+
+Both forms use the same hasher and produce identical hashes for identical bytes, in
+Node and in the browser, with no extra dependency. `sha256Hex` remains the
+WebCrypto one-shot helper. `GUARD_WASM_HASH` is exported if you need the constant
+on its own.
 
 ### 5/5 Live Enforcement Scenarios
 
@@ -1599,7 +1677,7 @@ Complete run output and assertion logs are preserved in [`tests/fixtures/integra
 - **Single-key agent signing today, multi-key prepared**: A guard account registers one Ed25519 agent key, and `buildGuardAuthEntry` signs the authorization digest with it. The signing path is now a seam (`AgentSigner`: sign a 32-byte digest, return signature bytes) and every public config accepts either an `AgentSigner` or a plain `Keypair` — so the current single-key behaviour is unchanged, and threshold/multi-key agent signing lands behind the same interface when the contracts repo's v2 decision does. Research, the recommended wire shape, and the revisit trigger: [`docs/concepts/multi-key-agent-signing.md`](docs/concepts/multi-key-agent-signing.md).
 - **AutoGPT integration**: AutoGPT lacks an extensible pre-execution interceptor hook at the surveyed revision; findings and future integration paths are documented in [`docs/integration-hooks.md`](docs/integration-hooks.md).
 - **Testnet signing credentials**: Running `npm run test:integration` requires `.env.phase2` populated with funded testnet keypairs. The live suite is **not run on every PR**; which PRs must run it, and the exact enforcement-path file list, are defined once in [`CONTRIBUTING.md` § Which tests does my PR need?](CONTRIBUTING.md#which-tests-does-my-pr-need-canonical-matrix). It also runs on a weekly schedule ([`.github/workflows/live-suite.yml`](.github/workflows/live-suite.yml)) to catch host/testnet drift, with the committed evidence in [`tests/fixtures/integration-evidence.md`](tests/fixtures/integration-evidence.md). A green `ci` therefore means the required checks ran — not that the live suite ran against this change.
-- **Pre-flight is a prediction, not a settlement guarantee**: the four known pre-flight fidelity limits (moving window state, a moving fee market, simulation not executing, approximated batch semantics) are enumerated with their mitigations, residual risks, and code citations in [Fidelity & limits](#fidelity--limits).
+- **Pre-flight is a prediction, not a settlement guarantee**: the four known pre-flight fidelity limits (moving window state, a moving fee market, simulation not executing, approximated batch semantics) and the cache-staleness caveat are enumerated with their mitigations, residual risks, and code/test citations in the [simulation-fidelity decision table](docs/api/interceptor.md#simulation-fidelity-decision-table) linked from [Fidelity & limits](#fidelity--limits).
 - **Integration failures**: use the [error catalog](docs/errors.md#error-classes) to identify an exported class, then the [troubleshooting playbook](docs/troubleshooting.md) to map common errors and outcomes to causes and supported fixes.
 
 ## Enforcement scope — read this before relying on the caps

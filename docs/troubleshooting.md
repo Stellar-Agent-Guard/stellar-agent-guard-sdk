@@ -9,7 +9,7 @@ the action.
 | `kind: "undetermined"` during an RPC outage, rate limit, or `RPC call during '…' exceeded timeout of …ms` | The simulation could not produce a trustworthy verdict because the RPC is unavailable, throttling, or slower than the request budget. | Confirm the configured RPC endpoint/network and reduce caller-generated RPC pressure with application-level scheduling. There is no SDK `concurrency` option. Set `timeoutMs` on `PreFlightInterceptor.check()` (or adapter `timeoutMs`) to bound each RPC; `invoke()` also accepts `deadlineMs` for a whole-pipeline budget. A timeout bounds SDK waiting, not necessarily the already-sent RPC. |
 | `sequence_number_collision` or a submitted transaction rejected for a bad sequence | Another process or code path submitted from the same fee-paying `source` account while this invocation was building, or the RPC returned a stale sequence snapshot. | `invoke()` serializes transactions per source account within one process. Route all same-account submissions through that queue; across processes or other SDKs, add a shared sequence coordinator or use separate fee-paying accounts. Local serialization cannot coordinate external broadcasters. See [invoke pipeline](api/invoke-pipeline.md). |
 | `kind: "blocked"` with a `reason` such as `paused`, `heartbeat_expired`, `per_tx_cap_exceeded`, or `recipient_not_allowed` | This is a policy/account refusal, not an RPC failure. For example, `paused` is the admin kill switch; `heartbeat_expired` means the dead-man grace elapsed; `per_tx_cap_exceeded` means the transfer exceeded its per-transaction cap; `window_cap_exceeded` means rolling spend is over budget. | Read the exact reason with `explainReason(reason)` or `reasonMessagesEn[reason]`; the latter includes operator remediation. Check the full [SDK reason glossary](api-reference.md#reason-messages-issue-96) and the [contracts-side operator reason glossary](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/reason-glossary.md). |
-| `heartbeat_expired` / `admin_frozen` or `dmsUrgency(...) === "expired"` | The dead-man grace elapsed, or an administrator froze the account. `dmsUrgency()` is display guidance; it does not unfreeze or authorize anything. | Start and monitor `startHeartbeat()` at an interval no greater than one third of the configured grace window. Use `dmsUrgency()` and `DMS_WARN_RATIO_DEFAULT` to surface the countdown. An admin must perform the [contract unfreeze procedure](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/functions/freeze-unfreeze.md); the SDK exposes `submitUnfreeze()`. Resume heartbeats after unfreezing. |
+| `heartbeat_expired` / `admin_frozen` or `dmsUrgency(...) === "expired"` | The dead-man grace elapsed, or an administrator froze the account. `dmsUrgency()` is display guidance; it does not unfreeze or authorize anything. | Start and monitor `startHeartbeat()` at an interval no greater than one third of the configured grace window. Use `dmsUrgency()` and `DMS_WARN_RATIO_DEFAULT` to surface the countdown. An admin must perform the [contract unfreeze procedure](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/functions/freeze-unfreeze.md); the SDK exposes `submitUnfreeze()`. Follow the [admin incident runbook](admin-incident-runbook.md) when the freeze is part of a key-rotation incident. Resume heartbeats after unfreezing. |
 | `call mapping failed before enforcement` or `the langchain adapter's call mapper threw` | The adapter's `toContractCall` mapper threw (often a typo in the mapped contract/function/arguments) before the guard could check the action. For example: `call mapping failed before enforcement: the langchain adapter's call mapper threw: Cannot read properties of undefined`. | Correct the mapper and its inputs. Adapter mapping failures halt execution as `undetermined`; the wrapped tool does not run. Use the exact `toContractCall` option name (or `toContractCalls` for a batch); see [framework adapter options](api/framework-adapters.md). |
 | `kind: "over_budget"` | The estimated total fee (resource fee plus inclusion fee) exceeds `maxFeeStroops`. | Raise the `CostPreChecker` ceiling only if the operator's budget permits it. `maxFeeStroops` accepts a non-negative `bigint` or base-10 integer string; omission means no fee ceiling, while `0n` / `"0"` is a real zero-stroop ceiling. A per-call ceiling overrides the configured one. This is a pre-flight estimate, not a network fee guarantee; see [cost pre-checking](api/cost-checker.md). |
 | `tx_bad_auth` or an auth-entry signature verification failure after changing networks | The transaction/auth signature was prepared for a different network passphrase than the RPC network. | Set `networkPassphrase` to the passphrase for the same network served by `server` (for example, testnet is `Test SDF Network ; September 2015`). Keep guard address, RPC URL, and passphrase from the same deployment. |
@@ -21,6 +21,29 @@ the action.
 The current API does not expose `concurrency` or `startFrom`; do not add either
 to an integration config expecting the SDK to act on it. Limit parallel work in
 the caller, and use the supported timeout, cursor, and listener options above.
+## Inspecting an `undetermined` check without a verdict
+
+When `check()` returns `undetermined`, the guard made no ruling — but the raw
+simulation is often what explains why. `simulateForDiagnostics()` runs the same
+probe and enforced simulation under the same transport, signing and
+`signal`/`timeoutMs` bounds, and returns diagnostics instead of a verdict:
+
+```ts no-check: fragment expects interceptor from the surrounding example
+const diagnostics = await interceptor.simulateForDiagnostics(call, {
+  timeoutMs: 5_000,
+  // includeRaw: true, // opt in to the undecoded event payloads
+});
+
+diagnostics.authoritative; // always false — never a policy verdict
+if (!diagnostics.ok) console.error(diagnostics.error, diagnostics.detail);
+console.log(diagnostics.resourceFeeStroops, diagnostics.resources);
+console.log(diagnostics.guardEvent?.decision);
+```
+
+The result is explicitly non-authoritative (`authoritative: false`), performs no
+broadcast and signs nothing for submission, and `includeRaw` defaults to `false`
+so host payloads are redacted unless you ask for them.
+
 ## Authorization entries not signed
 
 Ensure the invoke pipeline receives a valid agent key and that the custom account `__check_auth` policy admits the call. Blocked calls are rejected client-side before broadcast.
@@ -31,7 +54,7 @@ Confirm the `GuardTelemetryListener` is subscribed before the invoke pipeline ru
 
 ## Agent Key Rotation and Recovery
 
-See the [Agent Key Rotation and Recovery runbook](concepts/custom-account-signing.md#operator-runbook-agent-key-rotation-and-recovery) for procedures to rotate the agent key of a custom account and recover from rotation failures.
+See the [Agent Key Rotation and Recovery runbook](concepts/custom-account-signing.md#operator-runbook-agent-key-rotation-and-recovery) for rotating a custom account's agent key. For an incident requiring an admin freeze first, use the numbered [Admin Incident Runbook: Freeze, Rotate, Unfreeze](admin-incident-runbook.md) instead; it includes on-chain verification, rollback and two-person-rule requirements.
 
 ## Error classes
 
@@ -69,6 +92,49 @@ The examples use `RPC_URL` for your Soroban RPC endpoint:
 export RPC_URL=https://soroban-testnet.stellar.org
 ```
 
+#### Advisory error predicates
+
+`isRetryable(error)` and `isFailClosed(error)` are exported from the package root
+as fast, never-throwing classifiers. They are **advisory**: they do not replace
+narrowing `InvokeOutcome.kind`, checking a decision's `admissible`/`kind`, or
+inspecting `retry.exhausted`. A retryable class can still be terminal after the
+SDK's bounded budget, and a transport failure can be wrapped in a fail-closed
+`undetermined` verdict. `isRetryable()` is deliberately narrower than
+`isRetryableHeartbeatFailure()`: it reports only the four documented retryable
+classes below, while the heartbeat predicate also retries other transport
+failures. `isFailClosed()` returns `true` for `GuardUndeterminedError` and for
+any error whose `cause`/`error` chain contains a transport failure, except for
+policy blocks, which are always `false`.
+
+| Error class | `isRetryable` | `isFailClosed` | Note |
+| --- | --- | --- | --- |
+| `GuardError` | No | No | Base class alone says nothing. |
+| `GuardBlockedError` | No | No | Policy decision, never wrapped-transport classified. |
+| `GuardUndeterminedError` | No | Yes | Fail-closed by construction. |
+| `PreFlightUndeterminedError` | No | Yes | Alias of `GuardUndeterminedError`. |
+| `InvalidInputError` | No | No | Caller input bug. |
+| `InvalidFeeCeilingError` | No | No | Caller budget bug. |
+| `SimulationError` | No | No | Transport, but not one of the four retryable classes. |
+| `RateLimitedError` | Yes | No | Rate limit after bounded backoff. |
+| `RpcTimeoutError` | No | No | Fail-closed transport failure; inspect any wrapped cause. |
+| `SigningError` | No | No | Wrong or unavailable signer. |
+| `SignerTimeoutError` | No | No | Signer bound fired; a retry would sign nothing new. |
+| `AuthRefreshError` | No | No | Auth entry could not be re-signed before the enforced simulation. |
+| `BroadcastError` | If `retry.terminalFailure === "min_fee"` | No | Minimum-fee retry class; other broadcasts are not classified as retryable. |
+| `FeeCapExceededError` | No | No | Caller spend ceiling. |
+| `InvokeRetryError` | If `retry.terminalFailure` is `stale_ledger_resource_limit`, `sequence_number_collision` or `min_fee` | No | Exhausted budget: advisory only. |
+| `ContractResponseError` | No | No | Malformed RPC response. |
+| `PolicyDecodeError` | No | No | Bad policy bytes. |
+| `PolicyEncodeError` | No | No | Bad policy draft. |
+| `PolicyFileReadError` | No | No | Filesystem path or permissions. |
+| `PolicyValidationError` | No | No | Policy semantics. |
+| `AdapterMappingError` | No | No | Application mapper bug. |
+| `AdapterConfigError` | No | No | Adapter configuration bug. |
+| `HeartbeatBlockedError` | No | No | Policy decision. |
+| `HeartbeatDryRunError` | No | No | Dry run reached no decision. |
+| `HeartbeatIntervalError` | No | No | Unsafe interval configuration. |
+| `ConcurrentTelemetryStreamError` | No | No | Listener state conflict. |
+
 ### `GuardError`
 
 - **Extends:** `Error`. Base class of every operational SDK error, so `instanceof GuardError` catches transport, signing, policy and simulation failures in one check. `InvalidInputError` (a `TypeError`), `InvokeRetryError` and `HeartbeatIntervalError` deliberately do not extend it.
@@ -77,7 +143,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — the base class alone says nothing about transience; classify the concrete subclass (`error.name`).
 - **First diagnostic:** print the concrete class and its cause chain:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.name, error.message, (error as Error).cause);
   ```
 
@@ -89,7 +155,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — this is a policy decision. Change the policy, the call, or the account state (unpause, unfreeze, wait for the window to roll) instead.
 - **First diagnostic:** read the reason and its operator guidance:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.reason, error.code, reasonMessagesEn[error.reason]);
   ```
 
@@ -124,7 +190,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — the same input fails the same way. Fix the value named by `field`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.field, error.rule, error.detail);
   ```
 
@@ -136,7 +202,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — pass a non-negative `bigint` in stroops (`500_000n`, not `500000` or `"500000"`). `0n` is a real zero ceiling; omit the option for no ceiling.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.field, typeof error.value, error.value);
   ```
 
@@ -153,7 +219,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
     -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}'
   ```
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.stage, error.diagnosticEvents.length, error.cause);
   ```
 
@@ -165,7 +231,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** Yes — after waiting at least `retryAfterMs` (when present). The lasting fix is operational: lower `maxConcurrentSimulations`, or raise the RPC's limit.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.attempts, error.retryAfterMs);
   ```
 
@@ -190,8 +256,32 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — the signer or key is wrong or unavailable; retrying signs nothing new. Use the registered agent public key (`G…` or 64-char hex), never a secret seed.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.address, isValidAgentPublicKey(signer.publicKey), error.cause);
+  ```
+
+### `SignerTimeoutError`
+
+- **Extends:** `SigningError` → `GuardError`. `code` is `"signer_timeout"`.
+- **Typical messages:** `agent signer did not produce a signature within <n>ms`.
+- **Stage:** auth-entry signing inside `invoke()` / `heartbeat()`; nothing was broadcast.
+- **Retry:** No — the signer did not answer within its bound, so retrying it blindly adds no signature and cannot be classified as a transient RPC failure.
+- **First diagnostic:** check `error.timeoutMs` and the remote signer's health, then raise `signerTimeoutMs` deliberately if the signer is merely slow:
+
+  ```ts no-check: fragment expects error from the surrounding example
+  console.error(error.timeoutMs, error.address, error.cause);
+  ```
+
+### `AuthRefreshError`
+
+- **Extends:** `SigningError` (and therefore `GuardError`). It is raised before the enforced simulation, so nothing was broadcast.
+- **Typical messages:** `could not read the current ledger to refresh auth entries: <detail>`, `could not refresh a near-expiry auth entry: <detail>`, `near-expiry auth entry requires authorization from <address>, but no matching key was provided`.
+- **Stage:** signing, in the refresh check `invoke()` runs after signing and before the enforced simulation. `expirationLedger` is the entry's original near-expiry ledger, `currentLedger` the ledger it was compared against (`null` when the read failed) and `marginLedgers` the configured margin that triggered the refresh.
+- **Retry:** No — the entry was rebuilt and re-signed from the discovery probe on the next pipeline pass; a failure here means the signer or ledger read is unavailable, so retrying the same inputs fails the same way. Raise `authRefreshMarginLedgers`, or set it to `0` to disable the check, only after you understand why the pipeline stalled past the entry's validity.
+- **First diagnostic:**
+
+  ```ts no-check: fragment expects error from the surrounding example
+  console.error(error.address, error.expirationLedger, error.currentLedger, error.marginLedgers, error.cause);
   ```
 
 ### `BroadcastError`
@@ -212,10 +302,10 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Extends:** `GuardError`. `code` is `"fee_cap_exceeded"`.
 - **Typical messages:** `fee cap exceeded: total <n> stroops (resource <n> + inclusion <n>) exceeds maxFeeCap <n> stroops; nothing was broadcast`.
 - **Stage:** `invoke()`, before `sendTransaction`. Nothing was broadcast.
-- **Retry:** No — your own spend ceiling stopped it. Raise `maxFeeCap` only if the budget allows, or wait for resource fees to fall.
+- **Retry:** No — your own spend ceiling stopped it. Raise the ceiling (`invoke()`'s `maxFeeStroops`, or `CostPreChecker`'s `maxFeeStroops`) only if the budget allows, or wait for resource fees to fall.
 - **First diagnostic:** see which half grew:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.resourceFeeStroops, error.inclusionFeeStroops, error.maxFeeCap, error.attempt);
   ```
 
@@ -227,7 +317,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — the SDK's own budget is already spent. Fix the cause (`sequence_number_collision` usually means another broadcaster shares the source account) and check `transactionHash`: the last attempt may be on the network.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.lastCause, error.retry, error.transactionHash, error.error);
   ```
 
@@ -254,7 +344,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — the bytes are not a policy this SDK understands; the same input fails the same way.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.path, error.message);
   ```
 
@@ -268,7 +358,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — fix every entry in `failures`.
 - **First diagnostic:** list every failure, not just the first:
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.table(error.failures);
   // or, without throwing: validatePolicyForEncoding(draft)
   ```
@@ -290,11 +380,11 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Extends:** `GuardError`. Raised by `loadPolicyFromFile()` after a successful decode.
 - **Typical messages:** `policy file '<path>' failed validation with <n> failure(s): <rule> at <field>; …`.
 - **Stage:** SPEC §8 validation of a decoded policy file.
-- **Retry:** No — edit the policy; every failure is in `failures`.
+- **Retry:** No — edit the policy; every failure is in `failures`, and each one carries a `remediation` sentence naming the field and the expected shape. `rule`, `path` and `message` are unchanged from earlier releases.
 - **First diagnostic:**
 
-  ```ts
-  console.table(error.failures);
+  ```ts no-check: fragment expects error from the surrounding example
+  console.table(error.failures.map(({ path, rule, remediation }) => ({ path, rule, remediation })));
   ```
 
   The rule ids are explained in [policy schema validation](api/policy-schema.md#schema-enforced-vs-code-enforced-rules).
@@ -307,7 +397,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — the mapper is application code; fix the function named by `field` (`toContractCall` or `toContractCalls`).
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.field, error.cause);
   ```
 
@@ -321,7 +411,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — a configuration bug; fix the option named by `field` to match `expected`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.adapter, error.field, error.expected);
   ```
 
@@ -330,10 +420,10 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Extends:** `GuardError`. Defined in [`src/heartbeat.ts`](../src/heartbeat.ts).
 - **Typical messages:** `stellar-agent-guard blocked the heartbeat (<reason>): <explanation>` — typically `heartbeat_expired` or `admin_frozen`.
 - **Stage:** heartbeat submission (`heartbeat()` or `startHeartbeat()` via `onError`).
-- **Retry:** No — a refused heartbeat is a decision. An expired or frozen account needs an admin [unfreeze](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/functions/freeze-unfreeze.md) (`submitUnfreeze()`).
+- **Retry:** No — a refused heartbeat is a decision. An expired or frozen account needs an admin [unfreeze](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/functions/freeze-unfreeze.md) (`submitUnfreeze()`); if the freeze was part of a key incident, follow the [admin incident runbook](admin-incident-runbook.md).
 - **First diagnostic:** read the account status:
 
-  ```ts
+  ```ts no-check: fragment expects readGuardStatus from the surrounding example
   const status = await readGuardStatus({ server, guard, source, networkPassphrase });
   console.error(error.reason, status, dmsUrgency(status, policy));
   ```
@@ -346,7 +436,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — re-sending the same dry-run configuration cannot help. Remove `dryRun: true` from the heartbeat's `submit` transport.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.verdict, error.reason, error.detail);
   ```
 
@@ -358,7 +448,7 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — set `intervalMs` to at most `maxIntervalMs`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.intervalMs, error.graceSecs, error.maxIntervalMs);
   ```
 
@@ -370,6 +460,6 @@ export RPC_URL=https://soroban-testnet.stellar.org
 - **Retry:** No — not while the first stream is active. End or abort it, or create a second `GuardTelemetryListener`.
 - **First diagnostic:**
 
-  ```ts
+  ```ts no-check: fragment expects error from the surrounding example
   console.error(error.requested, listener.health());
   ```
