@@ -16,7 +16,7 @@
  * Usage: npm run test:pack   (run `npm run build` first; the tarball is built
  * from `dist/`).
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runNpm } from "./npm-cli.ts";
@@ -52,21 +52,27 @@ function packedFiles() {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
-    const packed = JSON.parse(output) as Array<{
-      files?: Array<{ path: string }>;
-      unpackedSize?: number | string;
-    }>;
-    const first = packed[0];
-    if (!first) fail("npm pack produced no tarball");
-    const files = (first.files ?? []).map((file) => file.path);
-    return { files, unpackedSize: first.unpackedSize };
+    return parsePackReport(output);
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }
 }
 
+function parsePackReport(output: string) {
+  const packed = JSON.parse(output) as Array<{
+    files?: Array<{ path: string }>;
+    unpackedSize?: number | string;
+  }>;
+  const first = packed[0];
+  if (!first) fail("npm pack produced no tarball");
+  return { files: (first.files ?? []).map((file) => file.path), unpackedSize: first.unpackedSize };
+}
+
 function run() {
-  const { files, unpackedSize } = packedFiles();
+  const reportPath = process.argv[2];
+  const { files, unpackedSize } = reportPath
+    ? parsePackReport(readFileSync(reportPath, "utf8"))
+    : packedFiles();
 
   const offenders: string[] = [];
   for (const path of files) {

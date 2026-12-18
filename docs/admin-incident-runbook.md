@@ -51,6 +51,9 @@ explicitly approved local/http exception).
 ## Step 0 — Preview the policy and DMS state (read only)
 
 ```ts
+import { previewPolicy, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+declare const config: AdminRunbookConfig;
+
 const { policy, windowSpent, status, urgency } = await previewPolicy(config);
 ```
 
@@ -68,6 +71,9 @@ const { policy, windowSpent, status, urgency } = await previewPolicy(config);
 ## Step 1 — Freeze first (LEDGER-FINAL · SECOND OPERATOR)
 
 ```ts
+import { freezeForIncident, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+declare const config: AdminRunbookConfig;
+
 const freezeHash = await freezeForIncident(config); // confirmSecondOperator() runs first
 ```
 
@@ -78,6 +84,9 @@ const freezeHash = await freezeForIncident(config); // confirmSecondOperator() r
 - **Verify on-chain before continuing:**
 
   ```ts
+  import { verifyFrozen, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+  declare const config: AdminRunbookConfig;
+
   const frozen = await verifyFrozen(config); // readGuardStatus(): admin_frozen === true
   ```
 
@@ -92,6 +101,9 @@ const freezeHash = await freezeForIncident(config); // confirmSecondOperator() r
 ## Step 2 — Rotate the agent key (IRREVERSIBLE KEY CHANGE · SECOND OPERATOR)
 
 ```ts
+import { rotateAgentKey, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+declare const config: AdminRunbookConfig;
+
 const rotateHash = await rotateAgentKey(config); // submitRotateAgentKey({ newAgent })
 ```
 
@@ -110,6 +122,9 @@ const rotateHash = await rotateAgentKey(config); // submitRotateAgentKey({ newAg
 ## Step 3 — Verify the rotation on-chain (read only)
 
 ```ts
+import { verifyAgentKey, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+declare const config: AdminRunbookConfig;
+
 const storedAgentHex = await verifyAgentKey(config); // reads AgentPubkey from instance storage
 ```
 
@@ -127,6 +142,9 @@ const storedAgentHex = await verifyAgentKey(config); // reads AgentPubkey from i
 ## Step 4 — Unfreeze (LEDGER-FINAL · SECOND OPERATOR)
 
 ```ts
+import { unfreezeAfterVerification, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+declare const config: AdminRunbookConfig;
+
 const unfreezeHash = await unfreezeAfterVerification(config); // confirmSecondOperator() runs first
 ```
 
@@ -137,6 +155,10 @@ const unfreezeHash = await unfreezeAfterVerification(config); // confirmSecondOp
 - **Verify on-chain before continuing:**
 
   ```ts
+  import { verifyUnfrozen, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+  declare const config: AdminRunbookConfig;
+
+  declare const frozen: Parameters<typeof verifyUnfrozen>[1];
   const unfrozen = await verifyUnfrozen(config, frozen);
   ```
 
@@ -151,6 +173,10 @@ const unfreezeHash = await unfreezeAfterVerification(config); // confirmSecondOp
 ## Step 5 — Resume heartbeats and watch telemetry
 
 ```ts
+import { resumeHeartbeats, type AdminRunbookConfig } from "../examples/admin-incident-runbook.ts";
+declare const config: AdminRunbookConfig;
+
+declare const policy: import("../examples/admin-incident-runbook.ts").PolicyPreview["policy"];
 const handle = await resumeHeartbeats(config, policy!.dms_grace_secs);
 // on shutdown: await handle.stop();
 ```

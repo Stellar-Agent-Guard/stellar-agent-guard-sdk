@@ -108,7 +108,7 @@ Every caller-controlled option is validated before any signing or RPC; a bad val
 An `AgentSigner` may be a wallet, an HSM or another process that can hang
 without rejecting. `signerTimeoutMs` puts a local bound on that single promise:
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({
   server,
   source,
@@ -131,7 +131,7 @@ timer is cleared as soon as it answers. `submitHeartbeat()` and
 
 When network fee conditions change between prepare-time and broadcast, core may reject a transaction with a minimum-fee failure. The pipeline can automatically retry with an increased fee:
 
-```typescript
+```typescript no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({
   server,
   source,
@@ -153,6 +153,33 @@ const outcome = await invoke({
 * **Hard ceiling**: `maxInclusionFee` bounds the inclusion fee a fee-bumped broadcast may declare. The computed fee is compared with the ceiling *before* the broadcast; on a breach the SDK stops retrying and returns an `error` outcome whose `error` is a `FeeCapExceededError` (attempted fee, ceiling, and `retry.maxInclusionFeeStroops`), so the over-cap transaction is never sent. The ceiling is validated synchronously at the `invoke()` boundary: a positive bigint or base-10 integer string, greater than `initialInclusionFee`.
 * **Guard and Simulation Invariant**: **Every fee-bump attempt is re-prepared, re-simulated, and re-evaluated by the guard policy.** A fee bump NEVER bypasses simulation or guard enforcement. If re-simulation causes a policy block, the policy block is immediately surfaced and the transaction is never broadcast.
 
+#### Fee accounting for a fee-bump envelope (`feeBreakdown`)
+
+For a plain envelope, the total is the resource fee plus the inner inclusion
+fee. For a Stellar fee-bump envelope, the full outer fee already includes the
+resource fee and supersedes that inner total. Use the full encoded outer fee as
+the third argument. The second argument remains the inner inclusion fee.
+
+```ts
+import { feeBreakdown } from "stellar-agent-guard-sdk";
+
+const plain = feeBreakdown(500n, 150n);
+plain.totalFeeStroops; // 650n
+
+const bumped = feeBreakdown(500n, 150n, 2_500n);
+bumped.totalFeeStroops; // 2_500n, the outer envelope's full fee limit
+bumped.bump; // { component: "outer_fee", amountStroops: 1_850n }
+```
+
+The bump is the difference between the outer limit and the inner total. A third
+argument of zero denotes the absence of an outer envelope and returns
+`bump: null`. The fee-bump overload rejects negative or non-`bigint` amounts
+and positive outer limits at or below the inner total. The encoded limit is
+a maximum. Ledger pricing and resource refunds can lower the final charge.
+
+The `feeBump` retry option above rebuilds and re-simulates a plain transaction
+with a higher inclusion fee. It does not construct a Stellar fee-bump envelope.
+
 ### The transaction hash, as soon as the server accepts the submission
 
 The transaction hash is the operator's recovery handle after the broadcast:
@@ -161,7 +188,7 @@ confirmation polling is slow, times out, or fails. `invoke()` therefore
 publishes it the moment the network answers, rather than only on the final
 outcome.
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({
   server,
   source,
@@ -207,7 +234,7 @@ not un-send the transaction: it may still land. The hash travels with the
 
 `invoke()` already attaches structured retry metadata to the terminal outcome. `onRetry` reports the same events *while* they happen, so a slow recovery does not look like a hang:
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({
   server,
   source,
@@ -233,7 +260,7 @@ When the network has accepted the submission but the polling budget runs out
 before inclusion is confirmed, `invoke()` returns `kind: "pending"` rather than
 claiming either success or failure (issue #299):
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({ server, source, call, networkPassphrase });
 if (outcome.kind === "pending") {
   outcome.transactionHash; // the hash the network assigned — query it, do not resend
@@ -262,7 +289,7 @@ Rather than hand-rolling `getTransaction` polling, pass the hash to the
 bounded helper. It reports what the chain did with the transaction as a
 discriminated result and never throws on a non-confirmation:
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 import { waitForTransaction } from "stellar-agent-guard-sdk";
 
 const outcome = await invoke({ server, source, call, networkPassphrase });
@@ -309,7 +336,7 @@ A simulation response the SDK cannot trust is reported with the SDK's typed
 `ContractResponseError`, naming the field that was wrong and the stage that
 read it — never a native conversion error.
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({ server, source, call, networkPassphrase });
 if (outcome.kind === "error" && outcome.error instanceof ContractResponseError) {
   outcome.error.field;  // e.g. "minResourceFee"
@@ -362,7 +389,7 @@ enforced simulation, retry backoff, assembly, broadcast and post-submit polling
 all consume the same remaining budget. Pass `clock` (for example a `FakeClock`)
 to make deadline accounting deterministic in tests.
 
-```ts
+```ts no-check: fragment expects invoke from the surrounding example
 const outcome = await invoke({
   server,
   source,
@@ -389,7 +416,7 @@ Terminal outcomes carry additive `retry` metadata: `allowed`, `blocked` and
 `pending` outcomes, the `error` outcome, `InvokeRetryError`, and a
 fee-bump-exhausted `BroadcastError`.
 
-```ts
+```ts no-check: fragment expects RetryableInvokeFailure from the surrounding example
 export interface InvokeRetryMetadata {
   attempts: number; // actual pipeline attempts, including the first
   maxAttempts: number; // budget for the terminal failure class

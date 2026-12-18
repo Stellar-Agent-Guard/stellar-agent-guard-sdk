@@ -61,7 +61,10 @@ import {
   explainReason,
   unsafeContractAddress,
   type ContractCall,
+  type PreFlightInterceptor,
 } from "stellar-agent-guard-sdk";
+
+declare const interceptor: PreFlightInterceptor;
 
 const call: ContractCall = {
   contract: unsafeContractAddress(
