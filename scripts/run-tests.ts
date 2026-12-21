@@ -96,7 +96,38 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const coverage = argv.includes("--coverage");
   const watch = argv.includes("--watch");
-  const name = argv.find((arg) => !arg.startsWith("--")) ?? DEFAULT_PROJECT;
+  const repeatFlag = argv.includes("--repeat");
+  const timesIndex = argv.indexOf("--times");
+  let times = 20;
+  if (timesIndex !== -1 && argv[timesIndex + 1]) {
+    const parsedTimes = Number(argv[timesIndex + 1]);
+    if (!Number.isNaN(parsedTimes)) {
+      times = parsedTimes;
+    }
+  }
+  const MAX_REPEAT_TIMES = 50;
+  if (times > MAX_REPEAT_TIMES) {
+    console.error(`--times ${times} exceeds maximum allowed limit of ${MAX_REPEAT_TIMES}`);
+    process.exit(1);
+  }
+  const name = argv.find((arg) => !arg.startsWith("--") && (timesIndex === -1 || argv[timesIndex - 1] !== "--times")) ?? DEFAULT_PROJECT;
+
+  if (repeatFlag || timesIndex !== -1) {
+    for (let i = 1; i <= times; i++) {
+      const seed = Math.floor(Math.random() * 1_000_000_000);
+      console.log(`[repeat] iteration ${i}/${times} (seed: ${seed})`);
+      const childArgs = [...argv.filter(arg => arg !== "--repeat" && arg !== "--times" && (timesIndex === -1 || argv[timesIndex + 1] !== arg))];
+      const res = spawnSync(process.execPath, ["--import", "tsx", "scripts/run-tests.ts", ...childArgs], {
+        stdio: "inherit",
+        env: { ...process.env, TEST_SEED: String(seed) },
+      });
+      if (res.status !== 0) {
+        console.error(`[repeat] failure on iteration ${i} (seed: ${seed}), exiting`);
+        process.exit(res.status ?? 1);
+      }
+    }
+    return;
+  }
 
   const plan = planFor(name);
 
