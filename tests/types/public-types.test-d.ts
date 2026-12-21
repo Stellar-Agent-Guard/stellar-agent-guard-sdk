@@ -321,7 +321,7 @@ void _mutablePolicy;
 declare const readonlyPolicyTest: ReadonlyPolicyConfig;
 if (readonlyPolicyTest.protocols && readonlyPolicyTest.protocols[0]) {
   // @ts-expect-error Nested array elements are readonly
-  readonlyPolicyTest.protocols[0] = {} as any;
+  readonlyPolicyTest.protocols[0] = {} as unknown as typeof readonlyPolicyTest.protocols[0];
   // @ts-expect-error Optional/nested properties inside array elements are readonly
   readonlyPolicyTest.protocols[0].contract = "" as ContractAddress;
 }
