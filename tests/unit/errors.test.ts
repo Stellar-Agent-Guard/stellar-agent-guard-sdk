@@ -152,7 +152,7 @@ describe("typed guard errors", () => {
     ];
 
     for (const { ctor, args } of cases) {
-      const err = new (ctor as any)(...args);
+      const err = new (ctor as new (...a: unknown[]) => Error)(...args);
       const snapshot = JSON.parse(JSON.stringify(err));
       
       assert.equal(snapshot.name, err.name);
@@ -165,7 +165,7 @@ describe("typed guard errors", () => {
 
     assert.throws(() => {
       throw new GuardError("runtime test");
-    }, (err: any) => {
+    }, (err: unknown) => {
       const snapshot = JSON.parse(JSON.stringify(err));
       assert.equal(snapshot.message, "runtime test");
       return true;
