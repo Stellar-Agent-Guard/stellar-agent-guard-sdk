@@ -49,7 +49,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPORT_DIR = join(ROOT, "coverage", "mutation");
 const LOADER_URL = pathToFileURL(join(ROOT, "scripts", "mutation-loader.mjs")).href;
 
-const TARGETS = ["src/preflight.ts", "src/policy.ts", "src/invoke.ts"] as const;
+const TARGETS = ["src/preflight.ts", "src/policy.ts", "src/invoke.ts", "src/events.ts"] as const;
 const FAMILIES: Family[] = ["conditional-boundary", "boolean-literal", "negation"];
 const TEST_FILES: Record<string, string[]> = {
   "src/preflight.ts": ["tests/unit/preflight.test.ts"],
@@ -59,6 +59,10 @@ const TEST_FILES: Record<string, string[]> = {
     "tests/unit/default-policy.test.ts",
   ],
   "src/invoke.ts": ["tests/unit/invoke.test.ts", "tests/unit/invoke-dry-run.test.ts"],
+  "src/events.ts": [
+    "tests/unit/events.test.ts",
+    "tests/unit/telemetry.test.ts",
+  ],
 };
 const SLOW_PREFLIGHT_TESTS =
   "mid-flight abort returns an undetermined verdict promptly|timeoutMs fires a typed RpcTimeoutError";
