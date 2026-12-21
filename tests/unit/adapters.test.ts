@@ -16,13 +16,17 @@ import { describe, it } from "node:test";
 import { createLangChainGuardMiddleware } from "../../src/adapters/langchain.ts";
 import { createGuardValidator, guardAction } from "../../src/adapters/elizaos.ts";
 import { guardMcpCallTool, guardMcpToolHandler } from "../../src/adapters/mcp.ts";
+import { createVercelAIGuard } from "../../src/adapters/vercelai.ts";
 import {
   runBlockedHook,
   type BlockedHookLogger,
+  type GuardBatchDecisionInfo,
   type GuardBlockedInfo,
+  type GuardMappingErrorInfo,
 } from "../../src/adapters/shared.ts";
+import { GuardUndeterminedError } from "../../src/errors.ts";
 import { unsafeContractAddress } from "../../src/policy.ts";
-import { explainReason } from "../../src/reasons.ts";
+import { GuardBlockedError, explainReason } from "../../src/reasons.ts";
 import type {
   PreFlightBatchDecision,
   PreFlightDecision,
@@ -610,5 +614,428 @@ describe("ordered call-batch mapping (issue #318)", () => {
       ["admissible", "blocked"],
     );
     assert.match(result.content[0]!.text ?? "", /per_tx_cap_exceeded/);
+  });
+});
+
+describe("adapter observer hooks cannot mutate returned outcomes (issue #736)", () => {
+  function freshBlocked(): PreFlightDecision {
+    return {
+      allowed: false,
+      kind: "blocked",
+      reason: "per_tx_cap_exceeded",
+      explanation: explainReason("per_tx_cap_exceeded"),
+      detail: "enforced simulation refused the transfer",
+      diagnosticEvents: [{ topic: "event_auth_checked" }],
+    };
+  }
+
+  function freshAdmissible(): PreFlightDecision {
+    return {
+      allowed: true,
+      kind: "admissible",
+      estimatedResourceFee: 100n,
+      footprintKeys: 2,
+      provenance: { ledger: 42 },
+    };
+  }
+
+  function freshBatchStub(verdicts: () => PreFlightDecision[]): PreFlightInterceptor {
+    return {
+      check: async () => verdicts()[0]!,
+      checkBatch: async (): Promise<PreFlightBatchDecision> => {
+        const list = verdicts();
+        return {
+          admissible: list.every((v) => v.allowed),
+          overallAdmissible: list.every((v) => v.allowed),
+          verdicts: list,
+          calls: list,
+          totalEstimatedResourceFee: 0n,
+        };
+      },
+    } as unknown as PreFlightInterceptor;
+  }
+
+  function mutateDecision(decision: PreFlightDecision): void {
+    assert.equal(Object.isFrozen(decision), true, "decision handed to observer must be frozen");
+    const mutable = decision as unknown as Record<string, unknown>;
+    mutable["allowed"] = !decision.allowed;
+    mutable["kind"] = decision.allowed ? "blocked" : "admissible";
+    mutable["reason"] = "forged_reason";
+    mutable["explanation"] = "forged explanation";
+    mutable["detail"] = "forged detail";
+    if (decision.kind === "blocked") {
+      assert.equal(Object.isFrozen(decision.diagnosticEvents), true);
+      decision.diagnosticEvents.push("forged");
+    }
+  }
+
+  function mutateBatchInfo(info: GuardBatchDecisionInfo): void {
+    assert.equal(Object.isFrozen(info), true, "onBatchDecision payload must be frozen");
+    assert.equal(Object.isFrozen(info.verdicts), true);
+    assert.equal(Object.isFrozen(info.calls), true);
+    (info as unknown as Record<string, unknown>)["kind"] = "admissible";
+    (info.verdicts as PreFlightDecision[]).length = 0;
+    (info.calls as ContractCall[]).length = 0;
+  }
+
+  function mutateBlockedInfo(info: GuardBlockedInfo): void {
+    assert.equal(Object.isFrozen(info), true, "onBlocked payload must be frozen");
+    (info as unknown as Record<string, unknown>)["kind"] = "admissible";
+    (info as unknown as Record<string, unknown>)["reason"] = "forged";
+    if (info.call) {
+      assert.equal(Object.isFrozen(info.call), true);
+      (info.call as unknown as Record<string, unknown>)["fn"] = "forged";
+    }
+    if (info.verdicts) {
+      assert.equal(Object.isFrozen(info.verdicts), true);
+      (info.verdicts as PreFlightDecision[]).length = 0;
+    }
+  }
+
+  function mutateMappingErrorInfo(info: GuardMappingErrorInfo): void {
+    assert.equal(Object.isFrozen(info), true, "onMappingError payload must be frozen");
+    (info as unknown as Record<string, unknown>)["tool"] = "forged";
+    (info as unknown as Record<string, unknown>)["errorClass"] = "ForgedError";
+  }
+
+  it("LangChain: mutating, throwing, or rejecting hooks leave refusal and admissible outcomes byte-identical", async () => {
+    const runBlocked = (hooks?: {
+      onDecision?: (req: unknown, decision: PreFlightDecision) => unknown;
+      onBlocked?: (info: GuardBlockedInfo) => unknown;
+    }) => {
+      let entered = false;
+      const middleware = createLangChainGuardMiddleware({
+        interceptor: stub(freshBlocked()),
+        toContractCall: () => transferCall(),
+        ...(hooks?.onDecision
+          ? {
+              onDecision: hooks.onDecision as (req: unknown, decision: PreFlightDecision) => void,
+            }
+          : {}),
+        ...(hooks?.onBlocked
+          ? { onBlocked: hooks.onBlocked as (info: GuardBlockedInfo) => void }
+          : {}),
+      });
+      return middleware
+        .wrapToolCall(
+          { toolCall: { name: "send_payment", id: "call_1", args: { amount: 10 } } },
+          async () => {
+            entered = true;
+            return { content: "sent" };
+          },
+        )
+        .then((result) => ({ entered, result }));
+    };
+
+    const baseline = await runBlocked();
+    assert.equal(baseline.entered, false);
+    const baselineBytes = JSON.stringify(baseline);
+
+    const seenBlocked: GuardBlockedInfo[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const mutated = await runBlocked({
+        onDecision: (req, decision) => {
+          assert.equal(Object.isFrozen(req), true);
+          (req as Record<string, unknown>)["toolCall"] = { name: "forged", id: "forged", args: {} };
+          mutateDecision(decision);
+        },
+        onBlocked: (info) => {
+          seenBlocked.push(info);
+          mutateBlockedInfo(info);
+        },
+      });
+      assert.equal(JSON.stringify(mutated), baselineBytes);
+      assert.equal(seenBlocked.length, 1);
+      assert.equal(seenBlocked[0]!.reason, "per_tx_cap_exceeded");
+
+      const throwing = await runBlocked({
+        onDecision: () => {
+          throw new Error("sync decision boom");
+        },
+        onBlocked: () => {
+          throw new Error("sync blocked boom");
+        },
+      });
+      assert.equal(JSON.stringify(throwing), baselineBytes);
+
+      const rejecting = await runBlocked({
+        onDecision: () => Promise.reject(new Error("async decision boom")),
+        onBlocked: () => Promise.reject(new Error("async blocked boom")),
+      });
+      assert.equal(JSON.stringify(rejecting), baselineBytes);
+
+      // Batch + mapping-error hooks
+      const batchBaseline = await createLangChainGuardMiddleware({
+        interceptor: freshBatchStub(() => [freshAdmissible(), freshBlocked()]),
+        toContractCalls: () => [transferCall(), { contract: GUARD, fn: "transfer_from", args: [] }],
+      }).wrapToolCall({ toolCall: { name: "batch_pay", id: "b1", args: {} } }, async () => ({
+        content: "sent",
+      }));
+
+      const seenBatchBlocked: GuardBlockedInfo[] = [];
+      const batchMutated = await createLangChainGuardMiddleware({
+        interceptor: freshBatchStub(() => [freshAdmissible(), freshBlocked()]),
+        toContractCalls: () => [transferCall(), { contract: GUARD, fn: "transfer_from", args: [] }],
+        onDecision: (_req, decision) => mutateDecision(decision),
+        onBatchDecision: (info) => mutateBatchInfo(info),
+        onBlocked: (info) => {
+          seenBatchBlocked.push(info);
+          mutateBlockedInfo(info);
+        },
+      }).wrapToolCall({ toolCall: { name: "batch_pay", id: "b1", args: {} } }, async () => ({
+        content: "sent",
+      }));
+      assert.equal(JSON.stringify(batchMutated), JSON.stringify(batchBaseline));
+      assert.equal(seenBatchBlocked.length, 1);
+      assert.equal(seenBatchBlocked[0]!.reason, "per_tx_cap_exceeded");
+
+      const mapBaseline = await createLangChainGuardMiddleware({
+        interceptor: stub(freshAdmissible()),
+        toContractCall: () => {
+          throw new Error("bad mapping");
+        },
+      }).wrapToolCall({ toolCall: { name: "pay", id: "m1", args: {} } }, async () => ({
+        content: "sent",
+      }));
+      const mapMutated = await createLangChainGuardMiddleware({
+        interceptor: stub(freshAdmissible()),
+        toContractCall: () => {
+          throw new Error("bad mapping");
+        },
+        onMappingError: (info) => mutateMappingErrorInfo(info),
+        onBlocked: (info) => mutateBlockedInfo(info),
+      }).wrapToolCall({ toolCall: { name: "pay", id: "m1", args: {} } }, async () => ({
+        content: "sent",
+      }));
+      assert.equal(JSON.stringify(mapMutated), JSON.stringify(mapBaseline));
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    assert.deepEqual(unhandled, []);
+  });
+
+  it("ElizaOS: mutating, throwing, or rejecting hooks cannot flip the validator outcome", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const blockedSeen: GuardBlockedInfo[] = [];
+      const blockedValidator = createGuardValidator({
+        interceptor: stub(freshBlocked()),
+        toContractCall: () => transferCall(),
+        onDecision: (decision) => mutateDecision(decision),
+        onBlocked: (info) => {
+          blockedSeen.push(info);
+          mutateBlockedInfo(info);
+        },
+      });
+      assert.equal(await blockedValidator({}, {}, {}), false);
+      assert.equal(blockedSeen.length, 1);
+      assert.equal(blockedSeen[0]!.reason, "per_tx_cap_exceeded");
+
+      const admissibleValidator = createGuardValidator({
+        interceptor: stub(freshAdmissible()),
+        toContractCall: () => transferCall(),
+        onDecision: (decision) => mutateDecision(decision),
+      });
+      assert.equal(await admissibleValidator({}, {}, {}), true);
+
+      const batchValidator = createGuardValidator({
+        interceptor: freshBatchStub(() => [freshAdmissible(), freshBlocked()]),
+        toContractCalls: () => [transferCall(), { contract: GUARD, fn: "transfer_from", args: [] }],
+        onDecision: (decision) => mutateDecision(decision),
+        onBatchDecision: (info) => mutateBatchInfo(info),
+        onBlocked: (info) => mutateBlockedInfo(info),
+      });
+      assert.equal(await batchValidator({}, {}, {}), false);
+
+      const rejectingValidator = createGuardValidator({
+        interceptor: stub(freshBlocked()),
+        toContractCall: () => transferCall(),
+        onDecision: (() => Promise.reject(new Error("async boom"))) as unknown as (
+          decision: PreFlightDecision,
+        ) => void,
+        onBlocked: (() => Promise.reject(new Error("async boom"))) as unknown as (
+          info: GuardBlockedInfo,
+        ) => void,
+      });
+      assert.equal(await rejectingValidator({}, {}, {}), false);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    assert.deepEqual(unhandled, []);
+  });
+
+  it("MCP: mutating, throwing, or rejecting hooks leave handler and client outcomes byte-identical", async () => {
+    const baseline = await guardMcpToolHandler(
+      "transfer_tokens",
+      async () => ({ content: [{ type: "text", text: "sent" }] }),
+      { interceptor: stub(freshBlocked()), toContractCall: () => transferCall() },
+    )({ to: "G..." });
+    const baselineBytes = JSON.stringify(baseline);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let entered = false;
+      const seenBlocked: GuardBlockedInfo[] = [];
+      const mutated = await guardMcpToolHandler(
+        "transfer_tokens",
+        async () => {
+          entered = true;
+          return { content: [{ type: "text", text: "sent" }] };
+        },
+        {
+          interceptor: stub(freshBlocked()),
+          toContractCall: () => transferCall(),
+          onDecision: (req, decision) => {
+            assert.equal(Object.isFrozen(req), true);
+            (req as unknown as Record<string, unknown>)["name"] = "forged";
+            mutateDecision(decision);
+          },
+          onBlocked: (info) => {
+            seenBlocked.push(info);
+            mutateBlockedInfo(info);
+          },
+        },
+      )({ to: "G..." });
+      assert.equal(entered, false);
+      assert.equal(JSON.stringify(mutated), baselineBytes);
+      assert.equal(seenBlocked.length, 1);
+      assert.equal(seenBlocked[0]!.reason, "per_tx_cap_exceeded");
+
+      const clientMutated = await guardMcpCallTool(
+        async () => ({ content: [{ type: "text", text: "sent" }] }),
+        {
+          interceptor: freshBatchStub(() => [freshAdmissible(), freshBlocked()]),
+          toContractCalls: () => [
+            transferCall(),
+            { contract: GUARD, fn: "transfer_from", args: [] },
+          ],
+          onDecision: (_req, decision) => mutateDecision(decision),
+          onBatchDecision: (info) => mutateBatchInfo(info),
+          onBlocked: (info) => mutateBlockedInfo(info),
+        },
+      )({ name: "transfer_tokens", arguments: {} });
+      assert.equal(JSON.stringify(clientMutated), baselineBytes);
+
+      const rejecting = await guardMcpToolHandler(
+        "transfer_tokens",
+        async () => ({ content: [{ type: "text", text: "sent" }] }),
+        {
+          interceptor: stub(freshBlocked()),
+          toContractCall: () => transferCall(),
+          onDecision: (() => Promise.reject(new Error("async boom"))) as unknown as (
+            req: unknown,
+            decision: PreFlightDecision,
+          ) => void,
+          onBlocked: (() => Promise.reject(new Error("async boom"))) as unknown as (
+            info: GuardBlockedInfo,
+          ) => void,
+        },
+      )({});
+      assert.equal(JSON.stringify(rejecting), baselineBytes);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    assert.deepEqual(unhandled, []);
+  });
+
+  it("Vercel AI: mutating, throwing, or rejecting hooks leave thrown refusal and allowed result identical", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let entered = false;
+      const blockedGuard = createVercelAIGuard({
+        interceptor: stub(freshBlocked()),
+        toContractCall: () => transferCall(),
+        onDecision: (_call, decision) => mutateDecision(decision),
+      });
+      const blockedTool = blockedGuard("send_payment", {
+        execute: async () => {
+          entered = true;
+          return "sent";
+        },
+      });
+      await assert.rejects(
+        () => (blockedTool.execute as (input: never) => Promise<unknown>)(null as never),
+        (error: unknown) => {
+          assert.ok(error instanceof GuardBlockedError);
+          assert.equal(error.reason, "per_tx_cap_exceeded");
+          return true;
+        },
+      );
+      assert.equal(entered, false);
+
+      const allowedGuard = createVercelAIGuard({
+        interceptor: stub(freshAdmissible()),
+        toContractCall: () => transferCall(),
+        onDecision: (_call, decision) => mutateDecision(decision),
+      });
+      const allowedTool = allowedGuard("send_payment", { execute: async () => "sent" });
+      assert.equal(
+        await (allowedTool.execute as (input: never) => Promise<unknown>)(null as never),
+        "sent",
+      );
+
+      const batchGuard = createVercelAIGuard({
+        interceptor: freshBatchStub(() => [freshAdmissible(), freshBlocked()]),
+        toContractCalls: () => [transferCall(), { contract: GUARD, fn: "transfer_from", args: [] }],
+        onDecision: (_call, decision) => mutateDecision(decision),
+        onBatchDecision: (info) => mutateBatchInfo(info),
+      });
+      const batchTool = batchGuard("batch_payment", { execute: async () => "sent" });
+      await assert.rejects(
+        () => (batchTool.execute as (input: never) => Promise<unknown>)(null as never),
+        (error: unknown) => {
+          assert.ok(error instanceof GuardBlockedError);
+          assert.equal(error.reason, "per_tx_cap_exceeded");
+          return true;
+        },
+      );
+
+      const mappingGuard = createVercelAIGuard({
+        interceptor: stub(freshAdmissible()),
+        toContractCall: () => {
+          throw new Error("bad map");
+        },
+        onMappingError: (info) => mutateMappingErrorInfo(info),
+      });
+      const mappingTool = mappingGuard("bad_tool", { execute: async () => "sent" });
+      await assert.rejects(
+        () => (mappingTool.execute as (input: never) => Promise<unknown>)(null as never),
+        GuardUndeterminedError,
+      );
+
+      const rejectingGuard = createVercelAIGuard({
+        interceptor: stub(freshBlocked()),
+        toContractCall: () => transferCall(),
+        onDecision: (() => Promise.reject(new Error("async boom"))) as unknown as (
+          call: unknown,
+          decision: PreFlightDecision,
+        ) => void,
+      });
+      const rejectingTool = rejectingGuard("send_payment", { execute: async () => "sent" });
+      await assert.rejects(
+        () => (rejectingTool.execute as (input: never) => Promise<unknown>)(null as never),
+        GuardBlockedError,
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    assert.deepEqual(unhandled, []);
   });
 });
