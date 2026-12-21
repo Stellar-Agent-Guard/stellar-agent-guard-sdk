@@ -110,7 +110,12 @@ async function main(): Promise<void> {
     console.error(`--times ${times} exceeds maximum allowed limit of ${MAX_REPEAT_TIMES}`);
     process.exit(1);
   }
-  const name = argv.find((arg) => !arg.startsWith("--") && (timesIndex === -1 || argv[timesIndex - 1] !== "--times")) ?? DEFAULT_PROJECT;
+  const name =
+    argv.find(
+      (arg) =>
+        !arg.startsWith("--") &&
+        (timesIndex === -1 || argv[timesIndex - 1] !== "--times"),
+    ) ?? DEFAULT_PROJECT;
 
   if (repeatFlag || timesIndex !== -1) {
     for (let i = 1; i <= times; i++) {
