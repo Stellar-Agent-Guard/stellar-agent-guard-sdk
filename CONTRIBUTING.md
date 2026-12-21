@@ -130,6 +130,19 @@ change". The committed evidence file is the record for the change itself.
 
 ## Issues and labels
 
+### Issue templates
+
+Bug reports and feature requests use the templates in `.github/ISSUE_TEMPLATE/`:
+
+- [`bug_report.md`](.github/ISSUE_TEMPLATE/bug_report.md) — asks for the SDK version, runtime,
+  network, and a minimal reproduction.
+- [`feature_request.md`](.github/ISSUE_TEMPLATE/feature_request.md) — asks for impact and the
+  smallest useful scope.
+
+Templates intentionally do **not** apply labels automatically; maintainers apply the taxonomy
+below during triage. **Never report a security vulnerability in a public issue** — use the private
+disclosure process in [`SECURITY.md`](SECURITY.md).
+
 The tracked backlog uses one label taxonomy, applied identically in every repo in this org.
 It is defined and applied by `scripts/create-issue-backlog.sh`, which is idempotent — safe to
 re-run, and reports a repo it cannot write to rather than aborting the run:
