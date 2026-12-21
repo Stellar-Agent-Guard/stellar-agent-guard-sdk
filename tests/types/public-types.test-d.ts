@@ -319,18 +319,14 @@ void _mutablePolicy;
 
 // Negative case: nested array element assignment is a type error
 declare const readonlyPolicyTest: ReadonlyPolicyConfig;
-if (readonlyPolicyTest.protocols && readonlyPolicyTest.protocols[0]) {
-  // @ts-expect-error Nested array elements are readonly
-  readonlyPolicyTest.protocols[0] = {} as unknown as typeof readonlyPolicyTest.protocols[0];
-  // @ts-expect-error Optional/nested properties inside array elements are readonly
-  readonlyPolicyTest.protocols[0].contract = "" as ContractAddress;
-}
+// @ts-expect-error Nested array elements are readonly
+readonlyPolicyTest.protocols![0] = {} as unknown as typeof readonlyPolicyTest.protocols[0];
+// @ts-expect-error Optional/nested properties inside array elements are readonly
+readonlyPolicyTest.protocols![0].contract = "" as ContractAddress;
 
 // Negative case: optional field cannot be reassigned (if it has a defined readonly type or when nested)
-if (readonlyPolicyTest.per_tx_cap !== undefined) {
-  // @ts-expect-error Optional properties on DeepReadonly are readonly
-  readonlyPolicyTest.per_tx_cap = 100n;
-}
+// @ts-expect-error Optional properties on DeepReadonly are readonly
+readonlyPolicyTest.per_tx_cap = 100n;
 // ---------------------------------------------------------------------------
 // 6. Negative Compile Tests (@ts-expect-error)
 // ---------------------------------------------------------------------------
