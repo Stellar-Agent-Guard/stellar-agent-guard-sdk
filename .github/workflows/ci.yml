@@ -159,7 +159,9 @@ jobs:
           npm test 2>&1 | tee ci-diagnostics/unit-tests-postbuild.tap
 
       - name: smoke test export resolution
-        run: npm run test:smoke
+        run: |
+          npm run exports:print
+          npm run test:smoke
 
       # Pack the tarball, install it into a temp consumer, and import the root
       # and every declared subpath through a real resolver — and prove that a
