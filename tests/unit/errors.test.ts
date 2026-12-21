@@ -122,6 +122,56 @@ describe("typed guard errors", () => {
     assert.equal(broadcast.cause, cause);
   });
 
+  it("matches error snapshots for public error classes", () => {
+    const cases = [
+      { ctor: AdapterConfigError, args: ["config"] },
+      { ctor: AdapterMappingError, args: ["mapping"] },
+      { ctor: AuthRefreshError, args: ["auth"] },
+      { ctor: BroadcastError, args: ["broadcast"] },
+      { ctor: ConcurrentTelemetryStreamError, args: ["stream"] },
+      { ctor: ContractResponseError, args: ["response", { field: "result" }] },
+      { ctor: FeeCapExceededError, args: ["100 > 50"] },
+      { ctor: GuardBlockedError, args: [{ reason: "paused", stage: "preflight" }] },
+      { ctor: GuardError, args: ["base"] },
+      { ctor: GuardUndeterminedError, args: ["undetermined"] },
+      { ctor: HeartbeatBlockedError, args: ["blocked"] },
+      { ctor: HeartbeatDryRunError, args: ["dryrun"] },
+      { ctor: HeartbeatIntervalError, args: ["interval"] },
+      { ctor: InvalidFeeCeilingError, args: ["invalid"] },
+      { ctor: InvalidInputError, args: ["field", "reason", "detail"] },
+      { ctor: InvokeRetryError, args: ["retry"] },
+      { ctor: PolicyDecodeError, args: ["policy"] },
+      { ctor: PolicyEncodeError, args: ["policy"] },
+      { ctor: PolicyFileReadError, args: ["path"] },
+      { ctor: PolicyValidationError, args: ["path", "rule"] },
+      { ctor: RateLimitedError, args: ["rate"] },
+      { ctor: RpcTimeoutError, args: ["timeout"] },
+      { ctor: SignerTimeoutError, args: [{ timeoutMs: 10, address: "GABC" }] },
+      { ctor: SigningError, args: ["signing"] },
+      { ctor: SimulationError, args: ["sim", { stage: "probe" }] },
+    ];
+
+    for (const { ctor, args } of cases) {
+      const err = new (ctor as any)(...args);
+      const snapshot = JSON.parse(JSON.stringify(err));
+      
+      assert.equal(snapshot.name, err.name);
+      assert.ok(typeof snapshot.message === "string");
+      if ("code" in err) assert.ok("code" in snapshot);
+      if ("rule" in err) assert.ok("rule" in snapshot);
+      if ("path" in err) assert.ok("path" in snapshot);
+      if ("stage" in err) assert.ok("stage" in snapshot);
+    }
+
+    assert.throws(() => {
+      throw new GuardError("runtime test");
+    }, (err: any) => {
+      const snapshot = JSON.parse(JSON.stringify(err));
+      assert.equal(snapshot.message, "runtime test");
+      return true;
+    });
+  });
+
   it("fails closed instead of throwing for an unexpected CheckResult", () => {
     // The decoder is total by design: a hostile or future payload must resolve
     // to the typed `undetermined` fallback, never an exception in the verdict path.
