@@ -108,6 +108,12 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
 | --- | --- | --- | --- | --- | --- |
 | `SigningError` | Signing | An authorization signature could not be produced. Fields: `address`, `cause`. | No | Yes — no authorized transaction is submitted | Check signer identity, registered agent key, network passphrase and `address`. |
 
+### `SignerTimeoutError`
+
+| Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
+| --- | --- | --- | --- | --- | --- |
+| `SignerTimeoutError` | Signing | An `AgentSigner.signDigest()` call exceeded `signerTimeoutMs`. Fields: `code = "signer_timeout"`, `timeoutMs`, `address`, `cause`; extends `SigningError`. | No | Yes — nothing is broadcast | Check remote signer health and `timeoutMs`; raise `signerTimeoutMs` only if the signer is legitimately slow. |
+
 ### `AuthRefreshError`
 
 | Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
