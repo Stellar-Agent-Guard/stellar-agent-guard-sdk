@@ -266,6 +266,67 @@ the PR, where a maintainer records a decision and applies `tier:maintainer-decis
 (see "Issues and labels"). If a label-based bypass is added to `ci` later, it must be
 documented here, identically to the workflow.
 
+## Module-level security review checklist
+
+Any PR that touches the enforcement path (`src/tx.ts`, `src/invoke.ts`,
+`src/policy.ts`, `src/preflight.ts`) — or adjacent boundary modules (`src/cost.ts`,
+`src/reasons.ts`, `src/logger.ts`, `src/telemetry.ts`, `src/adapters/*.ts`,
+`src/wasm.ts`) — must pass this checklist before approval. Every control maps
+directly to a row in [`docs/threat-model.md`](docs/threat-model.md); see
+[`docs/attack-surface.md`](docs/attack-surface.md) for the exact entry points.
+
+- [ ] **Authority widening (explicit sign-off required).** Confirm whether the PR
+      expands what an agent key can invoke, relaxes policy/signature checks, widens
+      adapter pass-through, or weakens a fail-closed default. Any change that widens
+      authority or adds an exception to [`docs/adr-fail-closed.md`](docs/adr-fail-closed.md)
+      requires explicit maintainer sign-off recorded in the PR under the
+      `tier:maintainer-decision` label (per [`docs/design-principles.md`](docs/design-principles.md))
+      before merge.
+      - *Threat-model rows:* [Verdict inversion / fail-open regression](docs/threat-model.md#threat-table) and [Compromised agent runtime bypasses middleware entirely](docs/threat-model.md#threat-table).
+      - *Must be green:* `npm test` (`tests/unit/preflight.test.ts`, `tests/unit/tx.test.ts`, `tests/unit/adapter-conformance.test.ts`).
+- [ ] **Input validation.** Verify that untrusted inputs (contract call args, StrKey
+      and agent public-key formats, `ScVal`/JSON policies, and fee ceilings) are
+      validated before work starts (`validateContractCall()`, `validateAgentPublicKey()`,
+      `validateGuardPolicy()`) and fail with `InvalidInputError` / `PolicyDecodeError` /
+      `PolicyValidationError` rather than coercing or supplying permissive defaults.
+      - *Threat-model rows:* [Verdict inversion / fail-open regression](docs/threat-model.md#threat-table) and [Trust (agent identity)](docs/threat-model.md#threat-table) (boundary map: [`docs/attack-surface.md`](docs/attack-surface.md#policy-validation-and-decoding)).
+      - *Must be green:* `npm test` (`tests/unit/policy.test.ts`, `tests/unit/policy-schema.test.ts`, `tests/unit/decode-policy-fuzz.test.ts`, `tests/unit/preflight.test.ts`, `tests/unit/tx.test.ts`).
+- [ ] **Redaction and secret handling.** Confirm the SDK never accepts, stores, or
+      derives `S...` secret seeds, never leaks Ed25519 signatures, raw XDR envelopes,
+      or diagnostic events into `GuardError.toJSON()`, `serializeEvent()`, or
+      `redactLogMeta()`, keeps `SILENT_LOGGER` as the default, and leaves `includeRaw`
+      off by default.
+      - *Threat-model rows:* [Diagnostics and redaction](docs/threat-model.md#diagnostics-and-redaction) and [Trust (agent identity)](docs/threat-model.md#threat-table).
+      - *Must be green:* `npm test` (`tests/unit/logger.test.ts`, `tests/unit/errors.test.ts`, `tests/unit/reasons.test.ts`, `tests/unit/serialize-event.test.ts`, `tests/unit/telemetry-jsonlines.test.ts`).
+- [ ] **Fail-closed behavior.** Confirm that no RPC error, timeout, simulation trap,
+      missing/invalid fee, malformed response, or thrown observer callback (`onStep`,
+      `onBlocked`, `onDecision`) can return `admissible` or `allowed`, that
+      `undetermined` stays distinct from `blocked`, and that `verifyAgentSignature()` /
+      `assembleFromSimulation()` reject unverified or failed simulations.
+      - *Threat-model rows:* [Verdict inversion / fail-open regression](docs/threat-model.md#threat-table) and [Malicious RPC feeds fake simulation results](docs/threat-model.md#threat-table).
+      - *Must be green:* `npm test` (`tests/unit/preflight.test.ts`, `tests/unit/invoke.test.ts`, `tests/unit/invoke-dry-run.test.ts`, `tests/unit/invoke-deadline-stages.test.ts`, `tests/unit/tx.test.ts`, `tests/unit/cost.test.ts`, `tests/unit/adapter-conformance.test.ts`) and `npm run test:coverage:floor`.
+- [ ] **Bounded state.** Verify that the pre-flight cache keys on policy revision and
+      ledger sequence, bypasses on revision-read failure, never caches `undetermined`,
+      and bounds cardinality with `maxEntries` LRU eviction; and that telemetry ring
+      buffers, deduplicators, RPC timeouts (`DEFAULT_RPC_TIMEOUT_MS`), and retry/fee-bump
+      loops have explicit upper bounds.
+      - *Threat-model row:* [Stale cache verdict](docs/threat-model.md#threat-table).
+      - *Must be green:* `npm test` (`tests/unit/preflight.test.ts`, `tests/unit/telemetry.test.ts`, `tests/unit/telemetry-load.test.ts`, `tests/unit/invoke.test.ts`).
+- [ ] **Supply chain and boundary updates.** Confirm no new runtime dependency was
+      added beyond `@stellar/stellar-sdk`, root exports remain browser-safe,
+      `verifyGuardWasm()` stays intact, and any changed entry point is updated in
+      [`docs/attack-surface.md`](docs/attack-surface.md).
+      - *Threat-model row:* [Supply chain](docs/threat-model.md#threat-table).
+      - *Must be green:* `npm test` (`tests/unit/wasm.test.ts`, `tests/unit/attack-surface.test.ts`, `tests/unit/browser-entry.test.ts`), `npm run test:browser`, `npm run test:pack`, and `npm run test:exports`.
+- [ ] **Full gate and live evidence.** Before approval, confirm `npm run typecheck`,
+      `npm run test:types`, `npm run lint`, `npm run format:check`, `npm test`,
+      `npm run test:coverage:floor`, `npm run check:strict-ratchet`,
+      `npm run check:docs`, and `node scripts/check-doc-links.ts` are all green — and
+      if any of `src/tx.ts`, `src/invoke.ts`, `src/policy.ts`, or `src/preflight.ts`
+      changed, that `npm run test:integration` ran with fresh output committed to
+      `tests/fixtures/integration-evidence.md`.
+      - *Threat-model row:* [Verification (tests)](docs/threat-model.md#verification-tests).
+
 ### Tier details
 
 - **Unit** (`npm test`) — no network, no secrets, deterministic.
