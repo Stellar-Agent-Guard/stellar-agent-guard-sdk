@@ -327,9 +327,9 @@ if (readonlyPolicyTest.protocols && readonlyPolicyTest.protocols[0]) {
 }
 
 // Negative case: optional field cannot be reassigned (if it has a defined readonly type or when nested)
-if (readonlyPolicyTest.maxFeeStroops !== undefined) {
+if (readonlyPolicyTest.per_tx_cap !== undefined) {
   // @ts-expect-error Optional properties on DeepReadonly are readonly
-  readonlyPolicyTest.maxFeeStroops = 100n;
+  readonlyPolicyTest.per_tx_cap = 100n;
 }
 // ---------------------------------------------------------------------------
 // 6. Negative Compile Tests (@ts-expect-error)
