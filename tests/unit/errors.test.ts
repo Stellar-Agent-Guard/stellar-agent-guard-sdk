@@ -6,6 +6,8 @@
  * not part of the SDK's usable API.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import { xdr } from "@stellar/stellar-sdk";
 import {
@@ -443,5 +445,175 @@ describe("guard error JSON serialization (#477)", () => {
     assert.equal(json["reason"], "recipient_not_allowed");
     assert.equal(json["code"], 21);
     assert.equal(json["stage"], "preflight");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                    docs/errors.md error catalog coverage                   */
+/* -------------------------------------------------------------------------- */
+
+interface ErrorCatalogEntry {
+  heading: string;
+  count: number;
+  rowClass: string;
+  meaning: string;
+  remedy: string;
+}
+
+function parseErrorCatalog(markdown: string): Map<string, ErrorCatalogEntry> {
+  const start = markdown.indexOf("\n## Error classes\n");
+  assert.notEqual(start, -1, 'docs/errors.md must contain a "## Error classes" section');
+  const section = markdown.slice(start);
+  const entries = new Map<string, ErrorCatalogEntry>();
+
+  for (const chunk of section.split(/\n### /).slice(1)) {
+    const lines = chunk.split(/\r?\n/);
+    const rawHeading = (lines[0] ?? "").trim();
+    const heading = rawHeading.replace(/^`|`$/g, "");
+    const dataLine = lines.find(
+      (line) =>
+        line.startsWith("|") && !line.startsWith("| Class |") && !line.startsWith("| --- |"),
+    );
+    const cells = dataLine
+      ? dataLine
+          .split("|")
+          .slice(1, -1)
+          .map((cell) => cell.trim())
+      : [];
+    const existing = entries.get(heading);
+    entries.set(heading, {
+      heading,
+      count: (existing?.count ?? 0) + 1,
+      rowClass: (cells[0] ?? "").replace(/^`|`$/g, ""),
+      meaning: cells[2] ?? "",
+      remedy: cells[5] ?? "",
+    });
+  }
+  return entries;
+}
+
+interface ExpectedErrorDoc {
+  name: string;
+  code: string | null;
+  aliasOf: string | null;
+}
+
+function findMissingErrorCatalogEntries(
+  markdown: string,
+  expected: readonly ExpectedErrorDoc[],
+): string[] {
+  const entries = parseErrorCatalog(markdown);
+  const problems: string[] = [];
+
+  for (const item of expected) {
+    const codeLabel = item.code ?? "none";
+    const entry = entries.get(item.name);
+    if (!entry) {
+      problems.push(`missing docs/errors.md entry for ${item.name} (code: ${codeLabel})`);
+      continue;
+    }
+    if (entry.count !== 1) {
+      problems.push(
+        `duplicate docs/errors.md entry for ${item.name} (code: ${codeLabel}, count: ${entry.count})`,
+      );
+    }
+    if (entry.rowClass !== item.name) {
+      problems.push(
+        `missing code-table row for ${item.name} (code: ${codeLabel}) in docs/errors.md`,
+      );
+    }
+    if (entry.remedy.length === 0) {
+      problems.push(
+        `missing First fix remedy line for ${item.name} (code: ${codeLabel}) in docs/errors.md`,
+      );
+    }
+    if (item.code !== null && !entry.meaning.includes(item.code)) {
+      problems.push(`missing code "${item.code}" in docs/errors.md row for ${item.name}`);
+    }
+    if (item.aliasOf !== null && !entry.meaning.includes(item.aliasOf)) {
+      problems.push(
+        `alias ${item.name} (code: ${codeLabel}) must point to ${item.aliasOf} in docs/errors.md`,
+      );
+    }
+  }
+  return problems;
+}
+
+describe("docs/errors.md error catalog coverage (#739)", () => {
+  const errorsDoc = readFileSync(resolve(process.cwd(), "docs/errors.md"), "utf8");
+  const errorsSrc = readFileSync(resolve(process.cwd(), "src/errors.ts"), "utf8");
+
+  const staticCodeByClass = new Map<string, string>();
+  for (const [name, create] of ERROR_CASES) {
+    const instance = create() as unknown as { code?: unknown };
+    if (typeof instance.code === "string") {
+      staticCodeByClass.set(name, instance.code);
+    }
+  }
+
+  const srcClasses = [...errorsSrc.matchAll(/^export class (\w+)/gm)].map((m) => m[1]!);
+  const rootExports = Object.entries(sdk)
+    .filter(
+      ([, value]) =>
+        typeof value === "function" &&
+        (value as { prototype?: unknown }).prototype instanceof Error,
+    )
+    .map(([name]) => name);
+
+  const canonicalByCtor = new Map<unknown, string>();
+  for (const [name] of ERROR_CASES) {
+    canonicalByCtor.set((sdk as Record<string, unknown>)[name], name);
+  }
+
+  const allErrorNames = [...new Set([...srcClasses, ...rootExports])].sort();
+  const expectedDocs: ExpectedErrorDoc[] = allErrorNames.map((name) => {
+    const ctor = (sdk as Record<string, unknown>)[name];
+    const canonical = canonicalByCtor.get(ctor) ?? null;
+    const aliasOf = canonical !== null && canonical !== name ? canonical : null;
+    return {
+      name,
+      code: staticCodeByClass.get(aliasOf ?? name) ?? null,
+      aliasOf,
+    };
+  });
+
+  it("documents every exported error class and code with a First fix remedy line", () => {
+    assert.ok(allErrorNames.length >= 25, "expected at least 25 exported error classes");
+    assert.ok(staticCodeByClass.has("SignerTimeoutError"));
+    assert.ok(staticCodeByClass.has("FeeCapExceededError"));
+    assert.ok(staticCodeByClass.has("ConcurrentTelemetryStreamError"));
+
+    const problems = findMissingErrorCatalogEntries(errorsDoc, expectedDocs);
+    assert.deepEqual(problems, [], problems.join("\n"));
+  });
+
+  it("lists inherited aliases once with a pointer to the canonical class", () => {
+    const aliases = expectedDocs.filter((doc) => doc.aliasOf !== null);
+    assert.ok(aliases.length >= 1, "expected PreFlightUndeterminedError alias to be checked");
+
+    const entries = parseErrorCatalog(errorsDoc);
+    for (const alias of aliases) {
+      const entry = entries.get(alias.name);
+      assert.ok(entry, `alias ${alias.name} missing from docs/errors.md`);
+      assert.equal(entry.count, 1, `alias ${alias.name} must appear once`);
+      assert.ok(
+        entry.meaning.includes(alias.aliasOf!),
+        `alias ${alias.name} must point to ${alias.aliasOf}`,
+      );
+    }
+  });
+
+  it("fails with both class name and code when a catalog entry is missing", () => {
+    const withoutSignerTimeout = errorsDoc.replace(
+      /\n### `SignerTimeoutError`[\s\S]*?(?=\n### `)/,
+      "",
+    );
+    const problems = findMissingErrorCatalogEntries(withoutSignerTimeout, expectedDocs);
+    assert.ok(
+      problems.some(
+        (problem) => problem.includes("SignerTimeoutError") && problem.includes("signer_timeout"),
+      ),
+      `expected failure naming SignerTimeoutError and signer_timeout, got: ${JSON.stringify(problems)}`,
+    );
   });
 });
