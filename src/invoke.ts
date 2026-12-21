@@ -1058,6 +1058,27 @@ function resolveFeeBumpOptions(params: InvokeParams): {
 }
 
 /**
+ * Run an observer hook and isolate both synchronous throws and rejected
+ * returned thenables so a broken hook can never alter pipeline control flow or
+ * leak an unhandled rejection.
+ */
+function isolateHookCall(run: () => unknown): void {
+  let result: unknown;
+  try {
+    result = run();
+  } catch {
+    return;
+  }
+  if (
+    result !== null &&
+    (typeof result === "object" || typeof result === "function") &&
+    typeof (result as { then?: unknown }).then === "function"
+  ) {
+    void Promise.resolve(result as PromiseLike<unknown>).catch(() => undefined);
+  }
+}
+
+/**
  * Emit one step event to the caller's `onStep` callback.
  *
  * The callback is the caller's, and it is not routed anywhere: a `logger` is a
@@ -1073,11 +1094,8 @@ function emitStep(
   event: InvokeStepEvent,
 ): void {
   if (!hook) return;
-  try {
-    hook(event);
-  } catch {
-    /* a broken consumer must not break the pipeline */
-  }
+  const frozen = Object.freeze({ ...event });
+  isolateHookCall(() => hook(frozen));
 }
 
 /**
@@ -1093,11 +1111,8 @@ function emitRetry(
   event: InvokeRetryEvent,
 ): void {
   if (!hook) return;
-  try {
-    hook(event);
-  } catch {
-    /* a broken consumer must not change the retry budget */
-  }
+  const frozen = Object.freeze({ ...event });
+  isolateHookCall(() => hook(frozen));
 }
 
 /**
@@ -1532,11 +1547,8 @@ function emitQueue(
   event: InvokeQueueEvent,
 ): void {
   if (!hook) return;
-  try {
-    hook(event);
-  } catch {
-    /* a broken consumer must not stall or fail the queue */
-  }
+  const frozen = Object.freeze({ ...event });
+  isolateHookCall(() => hook(frozen));
 }
 
 function accountStateFor(server: rpc.Server, publicKey: string): AccountState {
@@ -1703,7 +1715,10 @@ export async function invoke(input: InvokeParamsInput): Promise<InvokeOutcome> {
       if (ev.hash !== null) {
         submittedAtMs = clock.now();
       }
-      params.onSubmitted?.(ev);
+      if (params.onSubmitted) {
+        const frozen = Object.freeze({ ...ev });
+        isolateHookCall(() => params.onSubmitted!(frozen));
+      }
     },
   };
 
@@ -2068,7 +2083,7 @@ async function invokeDryRun(
               ok: event.status === "ok",
             });
           }
-          observer?.(event);
+          emitStep(observer, event);
         },
       },
       0,
