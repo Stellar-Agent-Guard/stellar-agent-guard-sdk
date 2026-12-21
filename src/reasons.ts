@@ -92,7 +92,7 @@ export type GuardReasonName = GuardReason;
 
 /** True when `value` is one of the contract's known reason symbols. */
 export function isGuardReason(value: unknown): value is GuardReason {
-  return typeof value === "string" && value in GUARD_REASON_CODES;
+  return typeof value === "string" && Object.hasOwn(GUARD_REASON_CODES, value);
 }
 
 const BY_CODE = new Map<number, GuardReason>(
@@ -363,6 +363,35 @@ export function reasonName(reason: number | string): GuardReason | string {
 }
 
 /**
+ * Maximum character length for an untrusted reason string rendered inside
+ * formatted log or explanation text (`explainReason()`, `GuardBlockedError.message`).
+ * Programmatic fields (`reasonName()`, `GuardBlockedError.reason`) retain the
+ * full original string.
+ */
+export const MAX_REASON_LOG_LENGTH = 64;
+
+/**
+ * Escape control characters and truncate overlong untrusted reason strings for
+ * safe, bounded log and error-message formatting without mutating programmatic values.
+ */
+export function formatReasonForLog(reason: string): string {
+  let escaped = "";
+  for (const ch of reason) {
+    const code = ch.codePointAt(0)!;
+    if (ch === "\n") escaped += "\\n";
+    else if (ch === "\r") escaped += "\\r";
+    else if (ch === "\t") escaped += "\\t";
+    else if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      escaped += `\\x${code.toString(16).padStart(2, "0")}`;
+    } else {
+      escaped += ch;
+    }
+  }
+  if (escaped.length <= MAX_REASON_LOG_LENGTH) return escaped;
+  return `${escaped.slice(0, MAX_REASON_LOG_LENGTH - 3)}...`;
+}
+
+/**
  * Human-readable, one-line explanation for a guard reason.
  *
  * The default call is unchanged: `explainReason(reason)` returns the same
@@ -377,7 +406,9 @@ export function reasonName(reason: number | string): GuardReason | string {
  *   dashboard, house wording) without forking the SDK.
  *
  * An unrecognised reason is still never thrown on: it yields
- * `Unrecognised guard reason: <value>`, exactly as before.
+ * `Unrecognised guard reason: <value>` with control characters escaped and
+ * overlong values truncated to {@link MAX_REASON_LOG_LENGTH}, never throwing
+ * and never returning `undefined`.
  */
 export function explainReason(
   reason: number | string,
@@ -386,7 +417,7 @@ export function explainReason(
 ): string {
   const name = reasonName(reason);
   if (!isGuardReason(name)) {
-    return `Unrecognised guard reason: ${String(reason)}`;
+    return `Unrecognised guard reason: ${formatReasonForLog(String(reason))}`;
   }
   const override = overrides?.[name];
   if (override !== undefined) return override;
@@ -451,14 +482,18 @@ export class GuardBlockedError extends GuardError {
       ? ` [call: ${params.call.contract}.${params.call.fn}(${params.call.args?.length ?? 0} args)]`
       : "";
     super(
-      `stellar-agent-guard blocked this action (${name}): ${explanation}` +
+      `stellar-agent-guard blocked this action (${formatReasonForLog(name)}): ${explanation}` +
         callSummary +
         (params.detail ? `\n${params.detail}` : ""),
     );
     this.name = "GuardBlockedError";
     this.reason = name;
     this.code =
-      typeof params.reason === "number" ? params.reason : GUARD_REASON_CODES[name as GuardReason];
+      typeof params.reason === "number"
+        ? params.reason
+        : isGuardReason(name)
+          ? GUARD_REASON_CODES[name]
+          : undefined;
     this.explanation = explanation;
     this.stage = params.stage;
     this.charged = params.charged ?? false;
