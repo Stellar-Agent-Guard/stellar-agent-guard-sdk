@@ -577,6 +577,24 @@ describe("policy schema consumption (issue #133)", () => {
     });
   });
 
+  describe("packaged schema export", () => {
+    it("ships a schema document equal to the vendored schema value", async () => {
+      const { schema } = await loadVendoredSchema();
+      const shipped = JSON.parse(
+        await readFile(new URL("../../schema/policy.schema.json", import.meta.url), "utf-8"),
+      ) as unknown;
+      assert.deepEqual(shipped, schema);
+    });
+
+    it("declares the ./schema export and includes the schema in the published files", async () => {
+      const pkg = JSON.parse(
+        await readFile(new URL("../../package.json", import.meta.url), "utf-8"),
+      ) as { exports?: Record<string, unknown>; files?: string[] };
+      assert.equal(pkg.exports?.["./schema"], "./schema/policy.schema.json");
+      assert.ok(pkg.files?.includes("schema"), 'package.json "files" must include "schema"');
+    });
+  });
+
   describe("rule vocabulary mapping", () => {
     it("maps schema keywords onto the shared rule vocabulary", () => {
       assert.equal(ruleForKeyword("required"), "missing_field");
