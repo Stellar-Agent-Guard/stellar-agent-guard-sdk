@@ -107,19 +107,35 @@ Checklist:
 
 Pushing a `v*` tag triggers [`publish.yml`](../.github/workflows/publish.yml):
 it re-runs typecheck, lint, unit tests, verifies the tag matches
-`package.json`, then runs `npm publish --access public` with `NPM_TOKEN`. The
+`package.json`, then runs `npm publish --access public --provenance` with `NPM_TOKEN` (falling back to standard token publish if provenance is unavailable). The
 two-person note: publishing is deliberately bottlenecked on the maintainer's
 npm 2FA/automation-token setup — a second person cannot publish without it, and
 that credential is **outside this repo** by design. Do not work around a missing
 token with an alternate secret name.
 
-## Post-publish verification
+## Post-publish verification and provenance
 
 ```bash
 npm view stellar-agent-guard-sdk version   # must print the tag's version
 npm view stellar-agent-guard-sdk dist.tarball
 npm view stellar-agent-guard-sdk files     # spot-check the published set
 ```
+
+### Verifying Package Provenance
+
+Consumers and maintainers can cryptographically verify that a published version of the SDK was built from this GitHub repository's exact workflow by inspecting its provenance attestation:
+
+1. **Using `npm audit signatures`**:
+   ```bash
+   npm audit signatures
+   ```
+   This verifies package signature integrity and provenance bindings against the registry.
+
+2. **Using the npm Registry API or CLI**:
+   ```bash
+   npm view stellar-agent-guard-sdk dist.integrity
+   ```
+   You can also inspect the attestation bundles via the npm registry API or GitHub release UI to verify the OIDC token issuer (`https://token.actions.githubusercontent.com`) and the originating workflow path (`.github/workflows/publish.yml`).
 
 Then smoke-install in a scratch directory:
 

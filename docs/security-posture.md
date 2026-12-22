@@ -82,7 +82,7 @@ practical mitigations, if weight ever becomes a concern, are to import from the
 subpaths (`/rpc`, `/xdr`) and to keep the SDK ESM-only so bundlers can do their
 job; neither changes today's correctness.
 
-## Audit result
+## Audit result and provenance
 
 `npm audit --omit=dev` (production tree only), run against the committed
 lockfile, returns verbatim:
@@ -94,6 +94,16 @@ found 0 vulnerabilities
 Exit status `0`. The production tree currently has no known advisories. This is
 a point-in-time fact, not a guarantee: the gate below re-checks on every pull
 request.
+
+### Supply-chain provenance verification
+
+To ensure consumers have an unbroken cryptographic link between the published npm tarball and this repository's CI/CD release workflow, publishing runs with `--provenance` enabled via GitHub Actions OIDC (`id-token: write`). Consumers can verify provenance using:
+
+```bash
+npm audit signatures
+```
+
+This validates that the published package artifact was built directly from the verified workflow and repository commit without manual tampering.
 
 ## Dependency range: keep the caret (`^17.0.1`)
 
