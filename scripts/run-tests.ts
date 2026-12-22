@@ -121,7 +121,9 @@ async function main(): Promise<void> {
     for (let i = 1; i <= times; i++) {
       const seed = Math.floor(Math.random() * 1_000_000_000);
       console.log(`[repeat] iteration ${i}/${times} (seed: ${seed})`);
-      const childArgs = [...argv.filter(arg => arg !== "--repeat" && arg !== "--times" && (timesIndex === -1 || argv[timesIndex + 1] !== arg))];
+      const childArgs = [
+        ...argv.filter((arg) => arg !== "--repeat" && arg !== "--times" && (timesIndex === -1 || argv[timesIndex + 1] !== arg)),
+      ];
       const res = spawnSync(process.execPath, ["--import", "tsx", "scripts/run-tests.ts", ...childArgs], {
         stdio: "inherit",
         env: { ...process.env, TEST_SEED: String(seed) },
