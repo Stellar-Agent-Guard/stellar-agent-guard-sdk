@@ -18,6 +18,12 @@
  * `all` runs a single Node invocation so coverage (when the `--coverage` flag is
  * passed) is reported across both projects in one report. It pins concurrency to
  * 1 for that run because the integration files share live on-chain state.
+ *
+ * Before spawning the test runner it also runs the offline fixture integrity
+ * check (issue #744): every literal fixture path referenced from `tests/` must
+ * exist and parse, and any unreferenced fixture is listed for review. Scanning
+ * the test sources and parsing the fixtures takes only a few milliseconds, so
+ * every test run gets the check without a separate CI step.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
@@ -37,6 +43,7 @@ import {
   validatePhase2Env,
   warnIfSharedFixture,
 } from "../tests/integration/harness.ts";
+import { checkFixtureIntegrity, formatFixtureIntegrityReport } from "./check-fixture-integrity.ts";
 import { deployPhase2Instance } from "./deploy-phase2-instance.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -99,6 +106,11 @@ async function main(): Promise<void> {
   const name = argv.find((arg) => !arg.startsWith("--")) ?? DEFAULT_PROJECT;
 
   const plan = planFor(name);
+
+  const fixtureReport = checkFixtureIntegrity(ROOT);
+  if (fixtureReport.unreferenced.length > 0) {
+    console.log(formatFixtureIntegrityReport(fixtureReport));
+  }
 
   if (plan.files.length === 0) {
     console.error(`no test files matched for project "${name}"`);

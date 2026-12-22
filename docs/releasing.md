@@ -41,7 +41,7 @@ npm run lint
 npm test               # unit suite
 npm run build
 npm run test:exports   # packed tarball resolves every advertised export
-npm run test:pack      # packed tarball ships dist + metadata only (issue #49)
+npm run test:pack      # packed tarball ships dist, schema + metadata only (issue #49)
 npm run test:packed-install # clean production-only consumer installs the tarball
 ```
 
