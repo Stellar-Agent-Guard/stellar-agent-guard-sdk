@@ -4,6 +4,24 @@ The Stellar Agent Guard SDK exposes the following public surface. For the narrat
 
 > **0.x API Policy & Deprecations:** During `0.x`, this package adheres to an **additive-only within minor** policy (`0.1.x` releases are additive and fixes only; breaking changes and deprecation removals occur only at minor boundaries like `0.2.0`). For full policy details, deprecation mechanics, and the tracking table, see [`deprecations.md`](deprecations.md). Release process and versioning checklist: [`releasing.md`](releasing.md).
 
+### Public API surface snapshot (issue #718)
+
+Every runtime export and exported type from `.` (`src/index.ts`) and `./fs` (`src/fs.ts`) is pinned with its kind (`class`, `function`, `value`, `enum`, `interface`, `type`) in [`tests/unit/__snapshots__/public-api-surface.json`](../tests/unit/__snapshots__/public-api-surface.json) and enforced by [`tests/unit/exports.test.ts`](../tests/unit/exports.test.ts). Any added, removed, or renamed export fails `npm test` until the snapshot is updated in the same PR so the change appears as a reviewable diff.
+
+To update the snapshot for an intentional public API change (or break at a minor boundary):
+
+```bash
+UPDATE_API_SNAPSHOT=1 node --import tsx --test tests/unit/exports.test.ts
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:UPDATE_API_SNAPSHOT="1"; node --import tsx --test tests/unit/exports.test.ts; Remove-Item Env:UPDATE_API_SNAPSHOT
+```
+
+Then review `git diff tests/unit/__snapshots__/public-api-surface.json` and commit the updated snapshot alongside the change.
+
 ### Policy JSON & schema validation
 
 - `policyToJson(policy)` / `policyFromJson(input)` (aliases `encodePolicyJson` / `decodePolicyJson`) and `POLICY_JSON_VERSION` — lossless JSON representation of a `PolicyConfig` with decimal-string integers, fixed key order and `PolicyDecodeError` paths. See [Policy JSON](api/policy-json.md).
