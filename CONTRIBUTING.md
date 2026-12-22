@@ -353,6 +353,13 @@ identically in either tier. A project's invariants — its directory has matchin
 files, the live project stays serialised — are asserted by
 `tests/unit/test-runner.test.ts` rather than left to convention..
 
+Before every test run, `scripts/run-tests.ts` also runs the offline fixture
+integrity check (`scripts/check-fixture-integrity.ts`, issue #744). It resolves
+every literal fixture path referenced from `tests/`, fails with the referencing
+file and line when one is missing or its JSON is invalid, and lists unreferenced
+fixtures for review without deleting them. The check needs no network and adds
+only a few milliseconds of runtime to the suite.
+
 ### Live suite execution modes: ephemeral (default) vs shared
 
 When running integration tests against the live Stellar testnet (`npm run test:integration`), concurrent test runs sharing the same on-chain fixture can interleave heartbeat transactions and transfers. This leads to sequence-number collisions and polluted rolling-window spend totals, resulting in flaky "expected block" failures.
