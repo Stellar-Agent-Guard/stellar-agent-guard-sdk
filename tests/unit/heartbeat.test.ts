@@ -1645,3 +1645,166 @@ describe("startHeartbeat stateStore (issue #462)", () => {
     assert.equal(store.load(), null);
   });
 });
+
+describe("startHeartbeat summary (issue #461)", () => {
+  it("starts with zeroed counters and reports elapsed uptime", async () => {
+    const clock = fakeClock();
+    const handle = await startHeartbeat(baseOptions({ now: clock.now, wait: clock.wait }));
+
+    assert.deepEqual(handle.summary(), {
+      beatsAccepted: 0,
+      submissionsFailed: 0,
+      beatsLate: 0,
+      lastBeatAt: null,
+      lastErrorClass: null,
+      lastErrorMessage: null,
+      uptimeMs: 0,
+    });
+
+    clock.advanceTo(1500);
+    assert.equal(handle.summary().uptimeMs, 1500);
+    await handle.stop();
+  });
+
+  it("counts accepted beats, failures, recovery and the last error", async () => {
+    const clock = fakeClock();
+    const beats: HeartbeatBeat[] = [];
+    const errors: unknown[] = [];
+    let attempts = 0;
+
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        submit: async () => {
+          attempts += 1;
+          if (attempts === 2) throw new TypeError("rpc down");
+          return {};
+        },
+        onBeat: (beat) => beats.push(beat),
+        onError: (error) => errors.push(error),
+      }),
+    );
+
+    await clock.tick();
+    assert.deepEqual(
+      {
+        beatsAccepted: handle.summary().beatsAccepted,
+        submissionsFailed: handle.summary().submissionsFailed,
+        lastBeatAt: handle.summary().lastBeatAt,
+        lastErrorClass: handle.summary().lastErrorClass,
+        lastErrorMessage: handle.summary().lastErrorMessage,
+      },
+      {
+        beatsAccepted: 1,
+        submissionsFailed: 0,
+        lastBeatAt: 0,
+        lastErrorClass: null,
+        lastErrorMessage: null,
+      },
+    );
+    assert.equal(beats.length, handle.summary().beatsAccepted);
+
+    await clock.tick();
+    const afterFailure = handle.summary();
+    assert.equal(afterFailure.beatsAccepted, 1, "a failed beat must not increment accepted");
+    assert.equal(afterFailure.submissionsFailed, 1);
+    assert.equal(afterFailure.lastBeatAt, 0, "a failed beat must not advance lastBeatAt");
+    assert.equal(afterFailure.lastErrorClass, "TypeError");
+    assert.equal(afterFailure.lastErrorMessage, "rpc down");
+    assert.equal(errors.length, afterFailure.submissionsFailed);
+    assert.equal(beats.length, afterFailure.beatsAccepted);
+
+    await clock.tick();
+    const afterRecovery = handle.summary();
+    assert.equal(afterRecovery.beatsAccepted, 2);
+    assert.equal(afterRecovery.lastBeatAt, 2000);
+    assert.equal(afterRecovery.submissionsFailed, 1);
+    assert.equal(afterRecovery.lastErrorClass, "TypeError");
+    assert.equal(afterRecovery.lastErrorMessage, "rpc down");
+    assert.equal(errors.length, afterRecovery.submissionsFailed);
+    assert.equal(beats.length, afterRecovery.beatsAccepted);
+
+    await handle.stop();
+    const afterStop = handle.summary();
+    assert.equal(afterStop.beatsAccepted, 2);
+    assert.equal(afterStop.submissionsFailed, 1);
+    assert.equal(afterStop.lastBeatAt, 2000);
+    assert.equal(afterStop.uptimeMs, 2000);
+  });
+
+  it("counts late beats to match onLateBeat", async () => {
+    const clock = fakeClock();
+    const late: HeartbeatLateBeat[] = [];
+    let lateAt = 1500;
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        maxSkewMs: 100,
+        onLateBeat: (beat) => late.push(beat),
+        submit: async (beat) => {
+          if (beat.at === 0) lateAt = 1500;
+          return {};
+        },
+      }),
+    );
+
+    await clock.tick();
+    clock.advanceTo(lateAt);
+    await clock.tick();
+
+    assert.equal(handle.summary().beatsLate, 1);
+    assert.equal(handle.summary().beatsLate, late.length);
+    assert.equal(handle.summary().beatsAccepted, 2);
+    await handle.stop();
+  });
+
+  it("counts a failed beat, not each retry attempt", async () => {
+    const clock = fakeClock();
+    const errors: unknown[] = [];
+    let attempts = 0;
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        retry: { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+        submit: async () => {
+          attempts += 1;
+          throw new BroadcastError("rpc down");
+        },
+        onError: (error) => errors.push(error),
+      }),
+    );
+
+    await clock.tick();
+    await clock.tick();
+    assert.equal(attempts, 2);
+    assert.equal(handle.summary().submissionsFailed, 1);
+    assert.equal(handle.summary().beatsAccepted, 0);
+    assert.equal(errors.length, handle.summary().submissionsFailed);
+    await handle.stop();
+  });
+
+  it("returns a serializable snapshot with only scalar observable fields", async () => {
+    const clock = fakeClock();
+    const handle = await startHeartbeat(baseOptions({ now: clock.now, wait: clock.wait }));
+    await clock.tick();
+
+    const summary = handle.summary();
+    assert.deepEqual(Object.keys(summary).sort(), [
+      "beatsAccepted",
+      "beatsLate",
+      "lastBeatAt",
+      "lastErrorClass",
+      "lastErrorMessage",
+      "submissionsFailed",
+      "uptimeMs",
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(summary)), summary);
+
+    summary.beatsAccepted = 99;
+    assert.equal(handle.summary().beatsAccepted, 1, "summary returns a fresh snapshot");
+    await handle.stop();
+  });
+});
