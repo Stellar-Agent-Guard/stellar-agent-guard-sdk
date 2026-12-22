@@ -480,6 +480,7 @@ export {
   type HeartbeatStopOptions,
   type HeartbeatStopResult,
   type HeartbeatSubmission,
+  type HeartbeatSummary,
   type HeartbeatSubmitContext,
   type SubmitHeartbeatParams,
 } from "./heartbeat.ts";
