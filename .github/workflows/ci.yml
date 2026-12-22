@@ -70,12 +70,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           # Full history, so the evidence gate can diff the PR against its base.
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
@@ -159,7 +159,9 @@ jobs:
           npm test 2>&1 | tee ci-diagnostics/unit-tests-postbuild.tap
 
       - name: smoke test export resolution
-        run: npm run test:smoke
+        run: |
+          npm run exports:print
+          npm run test:smoke
 
       # Pack the tarball, install it into a temp consumer, and import the root
       # and every declared subpath through a real resolver — and prove that a
@@ -218,7 +220,7 @@ jobs:
       # add the Node major if this workflow gains a matrix.
       - name: upload test diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: ci-test-diagnostics
           path: ci-diagnostics/
@@ -236,9 +238,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
@@ -274,9 +276,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
