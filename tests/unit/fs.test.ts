@@ -173,6 +173,10 @@ describe("loadPolicyFromFile (issue #105)", () => {
   });
 
   it("reports permission_denied without leaking file contents", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("chmod does not revoke read access on Windows");
+      return;
+    }
     const dir = join(scratch, "policy-permission-dir");
     mkdirSync(dir);
     const file = join(dir, "policy.json");
