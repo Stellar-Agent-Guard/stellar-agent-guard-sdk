@@ -45,6 +45,8 @@ For a single beat use [`heartbeat()`](../README.md#send-one-heartbeat-heartbeat)
 
 `maxSkewMs` is the tolerance band: `onLateBeat` fires only when `lateMs > maxSkewMs`, after the submission result is known, and its `missedBeats` is the same live counter the handle reports. A `stateStore` checkpoints only accepted beats. On restart, the loaded timestamp sets `lastBeatAt`, anchors the next deadline to the old cadence, and emits one initial `onLateBeat` if the gap already exceeded an interval; store failures go to `onWarning` and never stop the loop.
 
+`hb.summary()` returns a JSON-serializable snapshot for operators: beats accepted, submissions failed, beats late, the last accepted beat time, the last error class and message, and uptime. The counters are monotonic for the handle's lifetime and match the `onBeat`, `onError` and `onLateBeat` callbacks. The summary is **process-local**: it starts at zero for each handle, is not restored from a `stateStore`, is not shared across processes, and never includes signer output, signatures or transaction XDR.
+
 ### 2. Pre-flight every transfer
 
 ```ts no-check: fragment expects interceptor from the surrounding example
