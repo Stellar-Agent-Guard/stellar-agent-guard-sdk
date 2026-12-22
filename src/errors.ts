@@ -591,16 +591,65 @@ export class PolicyEncodeError extends InvalidInputError {
  * (`ENOENT`, `EACCES`, `EISDIR`, ...) so a shell script can branch on the cause
  * without parsing a message.
  */
+/**
+ * Stable classification of a filesystem read failure (issue #673).
+ *
+ * `code` carries the raw runtime errno and differs between POSIX (`EACCES`) and
+ * Windows (`ERROR_ACCESS_DENIED`); `reason` is the portable value to branch on.
+ */
+export type PolicyFileReadReason =
+  | "not_found"
+  | "permission_denied"
+  | "is_directory"
+  | "invalid_json"
+  | "io_error";
+
+/** Runtime errno codes (POSIX and Windows) mapped to a stable reason. */
+const POLICY_FILE_READ_REASONS: Readonly<Record<string, PolicyFileReadReason>> = {
+  ENOENT: "not_found",
+  ENOTDIR: "not_found",
+  ERROR_FILE_NOT_FOUND: "not_found",
+  ERROR_PATH_NOT_FOUND: "not_found",
+  EACCES: "permission_denied",
+  EPERM: "permission_denied",
+  ERROR_ACCESS_DENIED: "permission_denied",
+  ERROR_PRIVILEGE_NOT_HELD: "permission_denied",
+  EISDIR: "is_directory",
+  ERROR_DIRECTORY: "is_directory",
+  EJSONPARSE: "invalid_json",
+};
+
+/** Map an errno code, POSIX or Windows, to the stable reason; unknown codes are `io_error`. */
+export function policyFileReadReason(code: string | null | undefined): PolicyFileReadReason {
+  if (typeof code !== "string") return "io_error";
+  return POLICY_FILE_READ_REASONS[code.toUpperCase()] ?? "io_error";
+}
+
 export class PolicyFileReadError extends GuardError {
   /** The path the caller asked to load. */
   readonly path: string;
   /** The Node errno code, when the runtime reported one. */
   readonly code: string | null;
+  /**
+   * Stable failure kind to branch on instead of matching OS message text:
+   * `not_found`, `permission_denied`, `is_directory`, `invalid_json` or
+   * `io_error`. Derived from `code` when not passed explicitly.
+   */
+  readonly reason: PolicyFileReadReason;
 
-  constructor(message: string, options: { path: string; code?: string | null; cause?: unknown }) {
+  constructor(
+    message: string,
+    options: {
+      path: string;
+      code?: string | null;
+      reason?: PolicyFileReadReason;
+      cause?: unknown;
+    },
+  ) {
     super(message, causeOptions(options.cause));
     this.path = options.path;
     this.code = options.code ?? null;
+    this.reason = options.reason ?? policyFileReadReason(this.code);
   }
 }
 

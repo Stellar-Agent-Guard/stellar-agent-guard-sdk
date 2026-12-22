@@ -124,11 +124,11 @@ pages.
       loses position on restart.
       *Verify:* restart the listener on testnet; the first page resumes from
       the persisted cursor and no event is replayed or skipped.
-      Docs: [telemetry listener](api/telemetry-listener.md), [safe checkpointing](event-schema.md#safe-telemetry-checkpointing-issue-274).
+      Docs: [telemetry listener](api/telemetry-listener.md), [safe checkpointing](event-schema.md#safe-telemetry-checkpointing-issue-274), [file cursor store durability](fs-durability.md).
 - [ ] **A shared store is keyed by scope.** If one backing store (file, Redis,
       database) serves more than one listener, guard or stream, its
       `save`/`load` key records by the `CursorStoreScope` `{ network, guard, stream }`.
-      *Verify:* two listeners on different guards persist two distinct records.
+      *Verify:* two listeners on different guards persist two distinct records.\n      **One writer per file:** never share a `JsonFileCursorStore` path between\n      two processes — see [file cursor store durability](fs-durability.md).
 - [ ] **Gaps and stream failures alert.** `onGap` and `onStreamError` are wired
       to alerting; `health().state === "failed"` is monitored.
       *Verify:* point the listener at an unreachable RPC on testnet; after

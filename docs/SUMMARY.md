@@ -23,6 +23,7 @@
 * [Running an Agent 24/7](agent-runtime.md)
 * [Admin Incident Runbook](admin-incident-runbook.md)
 * [Production Readiness Checklist](production-readiness.md)
+* [File Cursor Store Durability](fs-durability.md)
 * [Architecture](architecture.md)
 * [Design Principles](design-principles.md)
 * [ADR: Fail-Closed Defaults](adr-fail-closed.md)

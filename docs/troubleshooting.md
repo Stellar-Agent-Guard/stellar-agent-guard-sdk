@@ -365,10 +365,10 @@ policy blocks, which are always `false`.
 
 ### `PolicyFileReadError`
 
-- **Extends:** `GuardError`. Raised by `loadPolicyFromFile()` from `stellar-agent-guard-sdk/fs`.
-- **Typical messages:** `cannot read policy file '<path>' (<errno>)`.
-- **Stage:** filesystem read, before any parsing.
-- **Retry:** No — fix the path or permissions named by `code` (`ENOENT`, `EACCES`, `EISDIR`, …).
+- **Extends:** `GuardError`. Raised by `loadPolicyFromFile()` and the durable cursor store from `stellar-agent-guard-sdk/fs`.
+- **Typical messages:** `cannot read policy file '<path>' (<errno>)`, `cannot read cursor store '<path>' (<errno>)`, or `cursor store '<path>' is not a valid cursor JSON object; …`.
+- **Stage:** filesystem read, before any parsing, or cursor-store load.
+- **Retry:** No — branch on `reason` (`not_found`, `permission_denied`, `is_directory`, `invalid_json`, `io_error`) and fix the path, permissions or cursor file; see the [reason table](errors.md#policyfilereaderror-reasons).
 - **First diagnostic:**
 
   ```bash

@@ -9,6 +9,18 @@ The Stellar Agent Guard SDK exposes the following public surface. For the narrat
 - `policyToJson(policy)` / `policyFromJson(input)` (aliases `encodePolicyJson` / `decodePolicyJson`) and `POLICY_JSON_VERSION` — lossless JSON representation of a `PolicyConfig` with decimal-string integers, fixed key order and `PolicyDecodeError` paths. See [Policy JSON](api/policy-json.md).
 - `validateGuardPolicyAgainstSchema(policy, schema, options?)`, `POLICY_SCHEMA_PATH`, `SCHEMA_DIALECT`, `SCHEMA_RULE_ID_ANNOTATION`, `SCHEMA_VS_CODE_RULES`, `ruleForKeyword()`, `ruleFromAnnotation()` — schema-driven SPEC §8 validation with the shared rule vocabulary. See [Policy Schema Validation](api/policy-schema.md).
 
+### Node-only filesystem helpers (`stellar-agent-guard-sdk/fs`)
+
+Node-only; never import from the browser-safe root entry. Durability guarantees
+for the cursor store are on [file cursor store durability](fs-durability.md).
+
+- `loadPolicyFromFile(path, options?)` — Read, parse and validate a GuardPolicy JSON file; throws `PolicyFileReadError` (branch on its stable `reason`: `not_found`, `permission_denied`, `is_directory`, `invalid_json`, `io_error`), `PolicyDecodeError` or `PolicyValidationError`.
+- `writePolicyFile(path, policy, options?)` — Atomically write a policy JSON file: validates with `policyToJson()`, writes a temp file in the same directory, fsyncs, applies `mode` before the rename, then renames. Missing parent directories are created only with `{ createDirectories: true }`. Failed writes remove the temp file and leave any existing file intact.
+- `diffPolicyFiles(leftPath, rightPath, options?)` — Load and validate two policy files and return `{ diff, changes, summary }`.
+- `JsonFileCursorStore` — Durable file-backed `CursorStore` keyed by scope. Atomic temp-file-and-rename writes, no `fsync`, one writer per file; see [durability](fs-durability.md).
+- `createJsonLinesWriter(options)` — Append-only JSON Lines sink for guard events with size-based rotation and optional `fsync`.
+- `FileHeartbeatStateStore` — Durable file-backed heartbeat checkpoint store.
+
 Errors: use the [error catalog](errors.md#error-classes) for the class → cause → fix mapping, and [troubleshooting: error classes](troubleshooting.md#error-classes) for symptom-first guidance. Before going live, work through the [production readiness checklist](production-readiness.md).
 
 ### Constructor options

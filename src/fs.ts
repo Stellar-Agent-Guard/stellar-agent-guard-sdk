@@ -16,8 +16,13 @@ import { mkdir, open, readFile, rename, rm, writeFile, type FileHandle } from "n
 import { dirname } from "node:path";
 import { PolicyDecodeError, PolicyFileReadError, PolicyValidationError } from "./errors.ts";
 import { formatPolicyDiff, policyDiff, type PolicyChange } from "./policy-diff.ts";
-import { policyFromJson } from "./policy-json.ts";
-import { validateGuardPolicy, type GuardPolicy, type PolicyFailure } from "./policy.ts";
+import { policyFromJson, policyToJson } from "./policy-json.ts";
+import {
+  validateGuardPolicy,
+  type GuardPolicy,
+  type PolicyFailure,
+  type ReadonlyPolicyConfig,
+} from "./policy.ts";
 import {
   serializeEventRecord,
   type CursorStore,
@@ -88,6 +93,7 @@ async function loadSidePolicy(
       throw new PolicyFileReadError(`${side} policy file '${filePath}': ${error.message}`, {
         path: error.path,
         code: error.code,
+        reason: error.reason,
         cause: error.cause ?? error,
       });
     }
@@ -156,6 +162,94 @@ export async function loadPolicyFromFile(
   return policy;
 }
 
+/** Options for {@link writePolicyFile}. */
+export interface WritePolicyFileOptions {
+  /**
+   * Create missing parent directories before writing. Off by default: an
+   * operator typo in a directory name fails instead of creating a tree.
+   */
+  createDirectories?: boolean;
+  /**
+   * File mode applied to the temporary file before the rename, where the
+   * platform supports it (for example `0o600` for an operator-only policy).
+   */
+  mode?: number;
+}
+
+/** Counter that keeps temp names unique within one process. */
+let policyFileWriteCounter = 0;
+
+/**
+ * Atomically write a validated policy JSON file (issue #672).
+ *
+ * `policyToJson()` validates and renders the policy before any filesystem work,
+ * so an invalid draft throws `PolicyDecodeError` and touches nothing. The
+ * rendered JSON goes to a uniquely named temporary file in the **same**
+ * directory, is fsynced, and is then renamed over `filePath`. A concurrent
+ * reader therefore sees either the old complete file or the new complete file,
+ * never a partial write. The temporary file is removed when the write or
+ * rename fails.
+ *
+ * Parent directories are not created unless `createDirectories: true` is
+ * passed. When `mode` is given it is applied before the rename, so the new
+ * file never appears with broader permissions than requested.
+ */
+export async function writePolicyFile(
+  filePath: string,
+  policy: ReadonlyPolicyConfig,
+  options: WritePolicyFileOptions = {},
+): Promise<void> {
+  if (typeof filePath !== "string" || filePath.length === 0) {
+    throw new TypeError("writePolicyFile requires a non-empty path string");
+  }
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("writePolicyFile options must be an object");
+  }
+  const { createDirectories = false, mode } = options;
+  if (mode !== undefined && (!Number.isSafeInteger(mode) || mode < 0 || mode > 0o777)) {
+    throw new RangeError(`mode must be an integer between 0 and 0o777 (received ${String(mode)})`);
+  }
+
+  // Validate and render before touching the filesystem. `policyFromJson`
+  // round-trips the JSON so an invalid draft throws `PolicyDecodeError` here.
+  const rendered = policyToJson(policy);
+  policyFromJson(rendered);
+  const contents = `${JSON.stringify(rendered, null, 2)}\n`;
+  const directory = dirname(filePath);
+  if (createDirectories) await mkdir(directory, { recursive: true });
+
+  const tempPath = `${filePath}.${process.pid}.${++policyFileWriteCounter}.tmp`;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(tempPath, "wx", mode ?? 0o666);
+    await handle.writeFile(contents, "utf8");
+    if (mode !== undefined) await handle.chmod(mode);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await rename(tempPath, filePath);
+  } catch (error) {
+    if (handle !== undefined) await handle.close().catch(() => undefined);
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  await syncDirectory(directory);
+}
+
+/** Best-effort directory fsync so the rename itself survives a power loss. */
+async function syncDirectory(directory: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(directory, "r");
+    await handle.sync();
+  } catch {
+    // Directory fsync is not supported on every filesystem; the rename is done.
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 /** The errno code Node attached to a filesystem error, or `null`. */
 function errnoCode(error: unknown): string | null {
   if (error !== null && typeof error === "object" && "code" in error) {
@@ -221,7 +315,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *   unchanged cursor.
  * - **Atomic.** A write goes to a uniquely named temporary file in the same
  *   directory and is then renamed over the target. A killed process can leave a
- *   stray `.tmp` file, never a half-written JSON object at `path`.
+ *   stray `.tmp` file, never a half-written JSON object at `path`. The store
+ *   does not fsync the file or directory; see `docs/fs-durability.md` for what
+ *   a crash or power loss can lose.
+ * - **One writer per file.** Two processes or store instances must not write
+ *   the same path: each keeps its own in-memory map, so the later save can
+ *   overwrite the other writer's cursor and lose or replay events.
  * - **Missing means empty.** A store file that does not exist yet reads as no
  *   cursors, which is the state a listener resumes from on a first run.
  * - **Corrupt is an error by default.** Invalid JSON (or a non-string value)
