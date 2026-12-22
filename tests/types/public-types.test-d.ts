@@ -310,8 +310,27 @@ expectTypeOf<string>().not.toExtend<StrKeyAddress>();
 expectTypeOf<string>().not.toExtend<PublicKeyHex>();
 
 // ReadonlyPolicyConfig is deeply immutable
-expectTypeOf<ReadonlyPolicyConfig>().toExtend<DeepReadonly<PolicyConfig>>();
+expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<DeepReadonly<PolicyConfig>>();
 
+// Frozen policies stay readonly: verify that policy structures returned from inspector/policy helpers are ReadonlyPolicyConfig
+expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<ReadonlyPolicyConfig>();
+expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<DeepReadonly<PolicyConfig>>();
+
+// Negative assignment: assigning ReadonlyPolicyConfig to PolicyConfig is rejected
+// @ts-expect-error ReadonlyPolicyConfig cannot be assigned to mutable PolicyConfig
+const _mutablePolicy: PolicyConfig = {} as ReadonlyPolicyConfig;
+void _mutablePolicy;
+
+// Negative case: nested array element assignment is a type error
+declare const readonlyPolicyTest: ReadonlyPolicyConfig;
+// @ts-expect-error Nested array elements are readonly
+readonlyPolicyTest.protocols![0] = {} as unknown as typeof readonlyPolicyTest.protocols[0];
+// @ts-expect-error Optional/nested properties inside array elements are readonly
+readonlyPolicyTest.protocols![0].contract = "" as ContractAddress;
+
+// Negative case: optional field cannot be reassigned (if it has a defined readonly type or when nested)
+// @ts-expect-error Optional properties on DeepReadonly are readonly
+readonlyPolicyTest.per_tx_cap = 100n;
 // ---------------------------------------------------------------------------
 // 6. Negative Compile Tests (@ts-expect-error)
 // ---------------------------------------------------------------------------

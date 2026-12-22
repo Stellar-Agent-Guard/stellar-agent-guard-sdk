@@ -341,6 +341,7 @@ Both tiers run through one runner configuration, `tests/test.config.ts`, read by
 | Script | Project(s) | Notes |
 | --- | --- | --- |
 | `npm test` / `npm run test:unit` | `unit` (`tests/unit`) | Offline; Node test-runner default concurrency. |
+| `npm run test:repeat` | `unit` (`tests/unit`) | Runs the unit suite repeatedly (default 20 times, configurable via `--times N`, max 50) to catch flaky tests, printing the iteration and seed, exiting on first failure. |
 | `npm run test:types` | `types` (`tests/types`) | Offline; type-level regression tests asserting discriminant narrowing, error hierarchy, and options interfaces via `expect-type`. |
 | `npm run test:watch` | `unit` (`tests/unit`) | Development loop: Node's test-runner watch mode, re-running the unit suite on every change to a watched file, so you can edit → read the failure → fix → repeat without re-issuing `npm test`. Same project, same `tsx` transform, same files as `npm test`. |
 | `npm run test:integration` | `integration` (`tests/integration`) | Live; concurrency pinned to `1`. Supports two execution modes: (1) **Default ephemeral mode**: automatically deploys an isolated on-chain instance per run, eliminating sequence collisions and rolling window pollution from concurrent suites; (2) **Shared-instance mode**: opt in via `GUARD_FIXTURE=tests/fixtures/phase2-instance.json` (or `GUARD_FIXTURE=shared`) to run against `.env.phase2`, emitting an explicit warning about concurrent run hazards. Serialized in CI via `concurrency: live-suite`. |
