@@ -27,6 +27,7 @@ import {
   SignerTimeoutError,
   SigningError,
   SimulationError,
+  brandGuardErrorClass,
   guardErrorToJSON,
   type GuardErrorJSON,
 } from "./errors.ts";
@@ -385,6 +386,7 @@ export class InvokeRetryError extends Error {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(InvokeRetryError);
 
 export type InvokeDryRunVerdict = "admissible" | "blocked" | "undetermined";
 

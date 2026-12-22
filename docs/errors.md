@@ -25,17 +25,38 @@ JSON.stringify(error);
 // {"name":"PolicyValidationError","message":"…","path":"p.json","failures":[…]}
 ```
 
-The result carries `name`, `message`, every class-specific field and a
-summarized `cause` (`{ name, message, code? }` for an `Error`, `{ type }` for a
-non-error object — never a full request object or stack). Bigints become decimal
-strings so `JSON.stringify` cannot throw. Diagnostic events, XDR envelopes,
-signatures and raw payloads are omitted at every depth, including nested fields
-such as `BroadcastError.failure.resultXdr`.
+The result carries `name`, `message`, `retryable`, every class-specific field
+and a summarized `cause` (`{ name, message, code? }` for an `Error`, `{ type }`
+for a non-error object — never a full request object or stack). Bigints become
+decimal strings so `JSON.stringify` cannot throw. Diagnostic events, XDR
+envelopes, signatures and raw payloads are omitted at every depth, including
+nested fields such as `BroadcastError.failure.resultXdr`. Up to three nested
+cause levels are kept; a cyclic cause becomes the marker `"[circular]"` instead
+of recursing, and a non-Error cause such as a string stays a string.
+
+`retryable` is a boolean computed from `isRetryable()` at serialization time,
+so a queue consumer can read it without importing the SDK. It describes the
+error class only — it does not prove the operation is safe to retry (a
+`BroadcastError` may already be on the network). Use `isRetryable(error)` on a
+live error as the authoritative check.
 
 For blocked verdicts, see the [reason messages](../README.md#reason-messages-issue-96)
 and [troubleshooting](troubleshooting.md#error-classes). For policy rule IDs,
 see the [policy rules table](api/policy-schema.md#schema-enforced-vs-code-enforced-rules);
 for policy field paths, see [policy JSON error paths](api/policy-json.md#error-paths).
+
+## Checking an error with `isGuardError()`
+
+`isGuardError(value)` returns true for every exported SDK error class and false
+for lookalike plain objects. It checks a shared `Symbol.for` brand on the SDK
+error prototypes, so it also works across duplicated package copies and realms
+where `value instanceof GuardError` fails. It never throws for `null`,
+primitives or proxies, and it narrows the value to `GuardError`.
+
+Prefer `isGuardError(value)` over `value instanceof GuardError` when an error
+may come from another copy of the package, another realm (worker, vm, iframe),
+or a value passed in as `unknown`. Keep `instanceof` when both sides are known
+to use the same module instance and you want the concrete subclass check.
 
 ## Which error should I catch?
 
@@ -100,7 +121,7 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
 
 | Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
 | --- | --- | --- | --- | --- | --- |
-| `RateLimitedError` | Pre-flight simulation | The RPC returned HTTP 429 after bounded retries. Fields: `kind = "rate_limited"`, `retryAfterMs`, `attempts`, `stage`; extends `SimulationError`. | Yes | Yes — verdict cause is `rate_limited` | Wait `retryAfterMs`, then lower `maxConcurrentSimulations` or raise the RPC limit. |
+| `RateLimitedError` | Pre-flight simulation | The RPC returned HTTP 429 after bounded retries. Fields: `kind = "rate_limited"`, `retryAfterMs` (`null` when the `Retry-After` header is absent or malformed, so the delay is unspecified), `attempts`, `stage`; extends `SimulationError`. | Yes | Yes — verdict cause is `rate_limited` | Wait `retryAfterMs`, then lower `maxConcurrentSimulations` or raise the RPC limit. |
 
 ### `SigningError`
 

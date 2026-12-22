@@ -19,7 +19,77 @@ function causeOptions(cause: unknown): ErrorOptions | undefined {
 export interface GuardErrorJSON {
   name: string;
   message: string;
+  /**
+   * Whether the error class is retryable, computed from `isRetryable()` at
+   * serialization time. Describes the error class only; it does not prove the
+   * operation is safe to retry.
+   */
+  retryable: boolean;
   [field: string]: unknown;
+}
+
+/**
+ * Shared brand on every SDK error prototype.
+ *
+ * `Symbol.for` is global across realms and duplicated package copies, so
+ * `isGuardError()` works where `instanceof GuardError` does not.
+ */
+const GUARD_ERROR_BRAND = Symbol.for("stellar-agent-guard.sdk.GuardError");
+
+/** Mark an error class as an SDK error for {@link isGuardError}. Internal. */
+export function brandGuardErrorClass(ctor: { prototype: object }): void {
+  Object.defineProperty(ctor.prototype, GUARD_ERROR_BRAND, {
+    value: true,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+}
+
+/**
+ * True when `value` is an SDK error, checked by brand rather than prototype.
+ *
+ * Prefer this over `instanceof GuardError` when the error may cross a realm or
+ * come from another copy of the package. It never throws, including for null,
+ * primitives and hostile proxies, and it narrows to {@link GuardError}.
+ */
+export function isGuardError(value: unknown): value is GuardError {
+  if (typeof value !== "object" || value === null) return false;
+  try {
+    return (value as Record<symbol, unknown>)[GUARD_ERROR_BRAND] === true;
+  } catch {
+    return false;
+  }
+}
+
+let retryablePredicate: (error: unknown) => boolean = () => false;
+
+/** Install the authoritative retryability classifier. Internal. */
+export function registerRetryablePredicate(predicate: (error: unknown) => boolean): void {
+  retryablePredicate = predicate;
+}
+
+/** Read the serialized retryable flag for an error. Internal. */
+export function errorRetryableFlag(error: unknown): boolean {
+  return retryablePredicate(error);
+}
+
+/**
+ * Parse an HTTP `Retry-After` header to milliseconds relative to `nowMs`.
+ *
+ * Accepts numeric seconds (non-negative) or an HTTP date (clamped to zero for
+ * a past date). An absent or malformed value returns `null`, meaning the delay
+ * is unspecified; callers must not invent a wait from it.
+ */
+export function parseRetryAfterMs(header: unknown, nowMs: number): number | null {
+  if (typeof header !== "string" && typeof header !== "number") return null;
+  const text = String(header).trim();
+  if (text.length === 0) return null;
+  const seconds = Number(text);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const at = Date.parse(text);
+  if (Number.isFinite(at)) return Math.max(0, at - nowMs);
+  return null;
 }
 
 /**
@@ -44,6 +114,8 @@ const UNSERIALIZABLE_ERROR_KEYS = new Set([
 ]);
 
 const MAX_SERIALIZE_DEPTH = 3;
+/** Nested cause levels serialized: 0, 1 and 2 (three causes deep). */
+const MAX_CAUSE_DEPTH = 2;
 
 /** True for an XDR/ScVal-like value, which must never be dumped into a log. */
 function isXdrLike(value: object): boolean {
@@ -91,16 +163,22 @@ function serializeErrorField(value: unknown, depth: number): unknown {
  *
  * An error keeps its `name`/`message` (and a string/number `code`, when it has
  * one) but not its stack; a non-error object is reduced to its constructor name
- * so a request/response object never leaks into a log.
+ * so a request/response object never leaks into a log. Three cause levels are
+ * kept; a repeated error in the chain becomes the marker `"[circular]"` and a
+ * deeper cause is omitted.
  */
-function summarizeCause(cause: unknown, depth: number): unknown {
+function summarizeCause(cause: unknown, depth: number, seen: Set<object> = new Set()): unknown {
   if (cause === undefined || cause === null) return cause;
   if (cause instanceof Error) {
+    if (seen.has(cause)) return "[circular]";
+    seen.add(cause);
     const summary: Record<string, unknown> = { name: cause.name, message: cause.message };
     const code = (cause as { code?: unknown }).code;
     if (typeof code === "string" || typeof code === "number") summary.code = code;
     const nested = (cause as { cause?: unknown }).cause;
-    if (depth < 2 && nested !== undefined) summary.cause = summarizeCause(nested, depth + 1);
+    if (depth < MAX_CAUSE_DEPTH && nested !== undefined) {
+      summary.cause = summarizeCause(nested, depth + 1, seen);
+    }
     return summary;
   }
   const type = typeof cause;
@@ -125,7 +203,11 @@ function summarizeCause(cause: unknown, depth: number): unknown {
  * logged.
  */
 export function guardErrorToJSON(error: Error): GuardErrorJSON {
-  const json: GuardErrorJSON = { name: error.name, message: error.message };
+  const json: GuardErrorJSON = {
+    name: error.name,
+    message: error.message,
+    retryable: errorRetryableFlag(error),
+  };
   for (const [key, value] of Object.entries(error)) {
     if (key === "name" || key === "message" || key === "cause") continue;
     if (UNSERIALIZABLE_ERROR_KEYS.has(key)) continue;
@@ -157,6 +239,7 @@ export class GuardError extends Error {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(GuardError);
 
 /**
  * Thrown by `assertAllowed` (or an adapter's pre-execution interceptor) when the guard
@@ -217,6 +300,7 @@ export class InvalidInputError extends TypeError {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(InvalidInputError);
 
 /**
  * A fee ceiling violated the legacy bigint-only input contract.

@@ -17,6 +17,7 @@ import {
   SignerTimeoutError,
   SigningError,
   SimulationError,
+  registerRetryablePredicate,
 } from "./errors.ts";
 import {
   HeartbeatBlockedError,
@@ -188,6 +189,9 @@ export function isRetryable(error: unknown): boolean {
     return false;
   }
 }
+
+// Serialized errors derive `retryable` from this same classifier.
+registerRetryablePredicate(isRetryable);
 
 function isTransportFailure(error: unknown): boolean {
   return (

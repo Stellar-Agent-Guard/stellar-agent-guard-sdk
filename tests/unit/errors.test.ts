@@ -27,6 +27,8 @@ import {
   InvalidFeeCeilingError,
   InvalidInputError,
   InvokeRetryError,
+  isGuardError,
+  isRetryable,
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
@@ -41,6 +43,7 @@ import {
   decodePolicy,
 } from "../../src/index.ts";
 import * as sdk from "../../src/index.ts";
+import { guardErrorToJSON, parseRetryAfterMs } from "../../src/errors.ts";
 
 describe("typed guard errors", () => {
   it("puts every public SDK error under one GuardError base", () => {
@@ -615,5 +618,162 @@ describe("docs/errors.md error catalog coverage (#739)", () => {
       ),
       `expected failure naming SignerTimeoutError and signer_timeout, got: ${JSON.stringify(problems)}`,
     );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              RateLimitedError Retry-After parsing (#670)                  */
+/* -------------------------------------------------------------------------- */
+
+describe("RateLimitedError Retry-After parsing (#670)", () => {
+  // Fixed clock: results must not depend on the wall clock.
+  const NOW = Date.parse("2026-12-22T12:00:00.000Z");
+
+  it("parses numeric seconds to milliseconds", () => {
+    assert.equal(parseRetryAfterMs("2", NOW), 2000);
+    assert.equal(parseRetryAfterMs("1.5", NOW), 1500);
+    assert.equal(parseRetryAfterMs("0", NOW), 0);
+    assert.equal(parseRetryAfterMs(3, NOW), 3000);
+  });
+
+  it("parses an HTTP date relative to the fixed clock", () => {
+    const future = new Date(NOW + 5000).toUTCString();
+    assert.equal(parseRetryAfterMs(future, NOW), 5000);
+  });
+
+  it("clamps a past HTTP date to zero instead of a negative delay", () => {
+    const past = new Date(NOW - 60_000).toUTCString();
+    assert.equal(parseRetryAfterMs(past, NOW), 0);
+  });
+
+  it("ignores a malformed value and leaves the delay unspecified (null)", () => {
+    assert.equal(parseRetryAfterMs("soon", NOW), null);
+    assert.equal(parseRetryAfterMs("", NOW), null);
+    assert.equal(parseRetryAfterMs("   ", NOW), null);
+    assert.equal(parseRetryAfterMs({}, NOW), null);
+    assert.equal(parseRetryAfterMs(null, NOW), null);
+  });
+
+  it("returns null when the header is absent", () => {
+    assert.equal(parseRetryAfterMs(undefined, NOW), null);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*             Cause-chain preservation and cycle safety (#666)               */
+/* -------------------------------------------------------------------------- */
+
+describe("guardErrorToJSON cause chains (#666)", () => {
+  interface CauseSummary {
+    name?: string;
+    message?: string;
+    cause?: CauseSummary | string;
+  }
+
+  it("keeps three cause levels in order and states the maximum depth policy", () => {
+    // Maximum depth policy: up to three nested cause levels (depths 0, 1, 2)
+    // are serialized; a deeper cause is omitted.
+    const level3 = new Error("level 3");
+    const level2 = new Error("level 2", { cause: level3 });
+    const level1 = new Error("level 1", { cause: level2 });
+    const level4 = new Error("level 4");
+    level3.cause = level4;
+
+    const json = JSON.parse(
+      JSON.stringify(new GuardUndeterminedError("root", { cause: level1 })),
+    ) as { cause: CauseSummary };
+
+    assert.equal(json.cause.message, "level 1");
+    assert.equal((json.cause.cause as CauseSummary).message, "level 2");
+    assert.equal(((json.cause.cause as CauseSummary).cause as CauseSummary).message, "level 3");
+    assert.equal(
+      "cause" in ((json.cause.cause as CauseSummary).cause as CauseSummary),
+      false,
+      "a fourth cause level is past the maximum depth and omitted",
+    );
+  });
+
+  it("terminates a cyclic cause with a marker instead of recursing", () => {
+    const loop = new Error("loop");
+    loop.cause = loop;
+    const json = JSON.parse(
+      JSON.stringify(new GuardUndeterminedError("root", { cause: loop })),
+    ) as { cause: CauseSummary };
+
+    assert.equal(json.cause.message, "loop");
+    assert.equal(json.cause.cause, "[circular]");
+  });
+
+  it("preserves a non-Error string cause as a string", () => {
+    const json = JSON.parse(
+      JSON.stringify(new GuardUndeterminedError("root", { cause: "connection reset" })),
+    ) as { cause: unknown };
+    assert.equal(json.cause, "connection reset");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              Serialized retryable flag and isGuardError (#665/#667)        */
+/* -------------------------------------------------------------------------- */
+
+describe("serialized retryable flag (#665)", () => {
+  it("agrees with isRetryable() for every error class", () => {
+    for (const [name, create] of ERROR_CASES) {
+      const error = create();
+      const json = JSON.parse(JSON.stringify(error)) as { retryable?: unknown };
+      assert.equal(typeof json.retryable, "boolean", name);
+      assert.equal(json.retryable, isRetryable(error), name);
+    }
+  });
+
+  it("is false for unknown errors, matching fail-closed behaviour", () => {
+    assert.equal(guardErrorToJSON(new Error("unknown")).retryable, false);
+    assert.equal(isRetryable(new Error("unknown")), false);
+  });
+});
+
+describe("isGuardError() predicate (#667)", () => {
+  it("returns true for every SDK error class", () => {
+    for (const [name, create] of ERROR_CASES) {
+      assert.equal(isGuardError(create()), true, name);
+    }
+  });
+
+  it("rejects a plain object that copies the error fields", () => {
+    const genuine = new PolicyDecodeError("bad policy", { path: "assets[0]" });
+    const lookalike = { ...genuine, name: genuine.name, message: genuine.message };
+    assert.equal(isGuardError(lookalike), false);
+  });
+
+  it("never throws for null, primitives, hostile getters or proxies", () => {
+    const throwing = Object.defineProperty({}, "brand", {
+      get(): never {
+        throw new Error("getter");
+      },
+    });
+    const proxy = new Proxy(
+      {},
+      {
+        get(): never {
+          throw new Error("proxy");
+        },
+      },
+    );
+    const inputs: unknown[] = [
+      null,
+      undefined,
+      0,
+      "error",
+      true,
+      Symbol("s"),
+      () => {},
+      {},
+      throwing,
+      proxy,
+    ];
+    for (const input of inputs) {
+      assert.doesNotThrow(() => isGuardError(input));
+      assert.equal(isGuardError(input), false);
+    }
   });
 });
