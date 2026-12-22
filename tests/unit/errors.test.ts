@@ -156,7 +156,9 @@ describe("typed guard errors", () => {
       const snapshot = JSON.parse(JSON.stringify(err));
       assert.equal(snapshot.name, err.name);
       assert.ok(typeof snapshot.message === "string");
-      if ("code" in err) assert.ok("code" in snapshot);
+      if ("code" in err) {
+        assert.ok("code" in snapshot);
+      }
       if ("rule" in err) assert.ok("rule" in snapshot);
       if ("path" in err) assert.ok("path" in snapshot);
       if ("stage" in err) assert.ok("stage" in snapshot);
