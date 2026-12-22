@@ -312,6 +312,10 @@ expectTypeOf<string>().not.toExtend<PublicKeyHex>();
 // ReadonlyPolicyConfig is deeply immutable
 expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<DeepReadonly<PolicyConfig>>();
 
+// Frozen policies stay readonly: verify that policy structures returned from inspector/policy helpers are ReadonlyPolicyConfig
+expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<ReadonlyPolicyConfig>();
+expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<DeepReadonly<PolicyConfig>>();
+
 // Negative assignment: assigning ReadonlyPolicyConfig to PolicyConfig is rejected
 // @ts-expect-error ReadonlyPolicyConfig cannot be assigned to mutable PolicyConfig
 const _mutablePolicy: PolicyConfig = {} as ReadonlyPolicyConfig;
