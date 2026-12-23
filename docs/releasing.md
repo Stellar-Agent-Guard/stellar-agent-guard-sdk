@@ -122,6 +122,45 @@ npm 2FA/automation-token setup — a second person cannot publish without it, an
 that credential is **outside this repo** by design. Do not work around a missing
 token with an alternate secret name.
 
+### Release dependency inventory (CycloneDX SBOM)
+
+The tag workflow generates two CycloneDX JSON inventories directly from the
+committed `package-lock.json`, with npm's built-in `npm sbom` command. Both must
+succeed before npm publishing begins; the published tarball is unchanged. For
+version `0.1.1`, the files are:
+
+- `stellar-agent-guard-sdk-0.1.1-production.cdx.json`: the production dependency
+  graph, including resolved transitive dependencies, without dev-only tooling.
+- `stellar-agent-guard-sdk-0.1.1-all-dependencies.cdx.json`: the complete
+  lockfile dependency graph, including development/build/test dependencies.
+
+After npm publishes successfully, the workflow attaches both files to the
+matching `v<version>` GitHub Release. If no release exists yet, it creates a
+draft using the release-notes template; the maintainer completes the notes and
+publishes the draft manually. If one exists, its notes are left alone. The
+`release-sbom-<version>` Actions artifact is also retained. If the attachment
+job fails after publishing, rerun only the failed job rather than attempting
+to publish the same npm version again.
+
+Consumers can download the matching assets from the GitHub Releases page and
+inspect `bomFormat`, `specVersion`, `metadata.component`, `components` and
+`dependencies` in a CycloneDX-aware viewer or JSON parser. Check that the root
+component package URL (`purl`) and version match the npm package and the release
+tag. npm may report the checkout directory as the component name. For example,
+from a checkout of that exact tag, regenerate the production inventory:
+
+```bash
+npm sbom --sbom-format=cyclonedx --sbom-type=library --package-lock-only --omit=dev > production.cdx.json
+```
+
+Compare component names, versions and dependency relationships with the release
+asset, not raw bytes: generator metadata such as timestamps and serial numbers
+can vary. These files describe the SDK's release lockfile; a consuming
+application may resolve different versions within the SDK's declared ranges.
+They are unsigned inventories, not an integrity signature or a vulnerability
+audit. Continue to verify the release tarball using its recorded SHA-256
+digest and audit your own application's resolved dependency graph.
+
 ## Post-publish verification
 
 ```bash
