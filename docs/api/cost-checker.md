@@ -127,7 +127,8 @@ An unsuccessful or unpriceable simulation returns a fail-closed
 simulated resource fee separated from the remainder as inclusion fee.
 Transaction quotes carry
 `provenance: { ledger: number | null, source: "transaction" }` (the ledger is
-null if the RPC response did not establish a usable sequence). Ordinary
+null if the RPC response did not establish a usable sequence or the
+transaction could not be priced). Ordinary
 `check()` quotes retain the interceptor's call path and mark known-ledger
 provenance with `source: "call"`.
 
@@ -140,17 +141,47 @@ const decision = await checker.checkTransaction(transaction, {
 
 ### Ledger Provenance (`provenance`)
 
-Priced decisions carry the ledger marker and input path of the simulation that
-produced the quote:
+A cost decision's `provenance` is a `CostDecisionProvenance | null`.
+Its fields record the observations and input path behind a quote, not an
+authorization to broadcast:
 
-```ts no-check: property type excerpt
-provenance: { ledger: number | null } | null
-```
+| Field | Meaning |
+| --- | --- |
+| `ledger` | Non-negative safe-integer sequence from the pricing simulation's `latestLedger`, or an RPC fee-stats ledger when the simulation did not establish one. `null` means no usable sequence was established. |
+| `source` | `"call"` for a call-based quote, or `"transaction"` for an existing envelope priced by `checkTransaction()`. Optional in the public type for legacy provenance. |
+| `ledgerSource` | `"simulation"` (implicit when omitted) or `"fee_stats"` when fee stats supplied the ledger instead. The latter does not establish the simulation's ledger. |
+| `feeSource` | The inclusion-fee source actually used in configured RPC mode: `"rpc"` or `"fixed"` after fallback. Omitted for the fixed-fee call path and transaction quotes. |
+| `percentile` | Requested Soroban fee-stats percentile (`p50`, `p90`, or `p99`), including on fallback. |
+| `feeStatsLedger` | Ledger at which the fee-stats response was observed, if usable; it can differ from the simulation ledger. |
+| `fallbackReason` | Non-empty explanation of why configured RPC pricing used the fixed fee instead (for example, an unavailable or invalid fee-stats response). |
 
-- `ledger` is `latestLedger` read from the **same** enforced simulation, not from a second `getLatestLedger()` call that could race ahead of the state actually priced. In `"rpc"` fee mode it may come from the fee-stats response instead (`ledgerSource: "fee_stats"`), and is `null` only when neither source established a usable ledger.
-- `null` means no usable ledger was established (absent, non-numeric, fractional, negative or unsafe integer). The SDK never fabricates a ledger number.
-- This is **informational only**: it identifies the snapshot a quote describes. It is not a promise that a transaction will land in that ledger, and a quote may be stale by submission time.
-- `blocked` and `undetermined` decisions are not simulation-priced, so their `provenance` is always `null`.
+The verdict and resource price come from the same simulation. A second
+`getLatestLedger()` call is deliberately avoided: the chain might advance
+between simulation and lookup, labelling a fee with state it did not price.
+RPC fee stats supply the inclusion component separately; they cannot prove
+the ledger of a simulation that did not report one.
+
+For the call path in fixed mode, a missing simulation ledger yields
+`provenance: null`. In RPC mode, the object can still record pricing-source
+details when `ledger` is `null`. Call-path `blocked` and `undetermined`
+decisions carry null provenance. The transaction path retains
+`{ ledger: null, source: "transaction" }` for an unknown ledger or
+unpriceable simulation, but that does not make the result a quote.
+
+**Treat the quote as a snapshot, not a guarantee.** If the known ledger is
+older than the operator's acceptable freshness window, the ledger is unknown
+when freshness is required, or the call, policy state or envelope has changed,
+obtain a fresh simulation and re-check the ceiling rather than submit on the
+old quote. Where the interceptor's optional cache is enabled, use an uncached
+interceptor for a fresh call quote; a cache hit can retain an earlier
+simulation. Fee-stats-only provenance cannot establish the simulation's
+freshness. If a fallback fee is unsuitable for the current market, re-quote
+rather than treating the fixed fee as a fresh market estimate.
+
+A fresh `within_budget` quote still cannot guarantee the fee on a later
+ledger. Preserve the ceiling and treat `over_budget`, `blocked` and
+`undetermined` as refusals; keep a separate broadcast fee cap and bounded
+retries as described in [Production readiness: Fee ceilings](../production-readiness.md#5-fee-ceilings).
 
 ### Policy Context (`policyContext`)
 

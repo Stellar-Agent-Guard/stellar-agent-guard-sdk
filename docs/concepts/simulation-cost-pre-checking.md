@@ -19,7 +19,22 @@ never replaced with fabricated zeroes.
 
 If an operator specifies `maxFeeStroops`, calls exceeding the limit return `over_budget`. The ceiling accepts a non-negative `bigint` or a base-10 integer string through the Stellar u64 fee limit; malformed strings and out-of-range values are rejected with `InvalidInputError` before any simulation. `0n` and `"0"` are real ceilings rather than the same as omitting the option. Blocked calls are reported as `blocked` with an explicitly zero fee.
 
-Priced decisions also carry `provenance: { ledger } | null`, copied from the same enforced simulation response that produced the fee. It identifies the ledger snapshot a quote describes; it is informational and not a promise of where the transaction will land. When the simulation response has no usable ledger marker, provenance is `null` instead of a fabricated number.
+Priced decisions can carry a [provenance record](../api/cost-checker.md#ledger-provenance-provenance)
+identifying the input path, ledger snapshot and inclusion-fee source. The
+resource price and verdict share the enforced simulation's own `latestLedger`;
+asking `getLatestLedger()` again could report a later ledger than the one
+priced. If the simulation provides no usable ledger, fixed-fee call provenance
+is null; RPC mode can record a fee-stats ledger instead (not proof of the
+simulation ledger), or a null ledger. Transaction-envelope checks retain the
+transaction source even when the ledger is unknown.
+
+An observed ledger records past state, not where a transaction will land.
+When the quote is outside the operator's acceptable freshness window, lacks
+the required simulation-ledger evidence, or the call or envelope has changed,
+run a fresh simulation and check the fee ceiling before submission. Do not
+reuse a cached verdict for this refresh. The [production fee-ceiling guidance](../production-readiness.md#5-fee-ceilings)
+also requires a separate broadcast cap; even a fresh budget verdict does not
+guarantee a later ledger's fee.
 
 Two additive fields answer the obvious follow-up questions:
 
