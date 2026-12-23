@@ -15,6 +15,7 @@ import { describe, it } from "node:test";
 
 const README = resolve(process.cwd(), "README.md");
 const EXAMPLE = resolve(process.cwd(), "examples/quickstart.ts");
+const PACKAGE_JSON = resolve(process.cwd(), "package.json");
 
 /** The fenced TypeScript block under the quickstart heading. */
 function quickstartBlock(markdown: string): string {
@@ -37,5 +38,66 @@ describe("README quickstart matches the typechecked example (issue #127)", () =>
     const example = readFileSync(EXAMPLE, "utf8").trim();
 
     assert.equal(documented, example);
+  });
+});
+
+describe("README package-version stamps (issue #705)", () => {
+  it("keeps the published stamp and install commands in sync with package.json", () => {
+    const packageText = readFileSync(PACKAGE_JSON, "utf8");
+    const packageVersion = (JSON.parse(packageText) as { version: string }).version;
+    const packageVersionLine =
+      packageText.split("\n").findIndex((line) => /"version"\s*:/.test(line)) + 1;
+    const readme = readFileSync(README, "utf8");
+    const readmeLines = readme.split("\n");
+    const stamps = readmeLines.flatMap((line, index) =>
+      [...line.matchAll(/stellar-agent-guard-sdk@(\d+\.\d+\.\d+)/g)].map((match) => ({
+        version: match[1]!,
+        line: index + 1,
+      })),
+    );
+
+    assert.ok(
+      stamps.length >= 4,
+      `Expected the package stamp plus status, quickstart and installation commands; found ${stamps.length}. package.json:${packageVersionLine} is ${packageVersion}.`,
+    );
+    for (const stamp of stamps) {
+      assert.equal(
+        stamp.version,
+        packageVersion,
+        `README.md:${stamp.line} has ${stamp.version}; package.json:${packageVersionLine} has ${packageVersion}.`,
+      );
+    }
+
+    const quickstartHeading = readmeLines.findIndex((line) =>
+      line.includes("### 60-second quickstart"),
+    );
+    const quickstartInstall = readmeLines.findIndex(
+      (line, index) =>
+        index > quickstartHeading && /^npm install stellar-agent-guard-sdk@/.test(line),
+    );
+    const installationHeading = readmeLines.findIndex((line) => line.trim() === "### Installation");
+    const installationInstall = readmeLines.findIndex(
+      (line, index) =>
+        index > installationHeading && /^npm install stellar-agent-guard-sdk@/.test(line),
+    );
+
+    for (const [label, lineIndex] of [
+      ["60-second quickstart install", quickstartInstall],
+      ["Installation install", installationInstall],
+    ] as const) {
+      assert.notEqual(
+        lineIndex,
+        -1,
+        `README.md is missing a version-pinned ${label}; package.json:${packageVersionLine} is ${packageVersion}.`,
+      );
+      const commandVersion = /stellar-agent-guard-sdk@(\d+\.\d+\.\d+)/.exec(
+        readmeLines[lineIndex]!,
+      )?.[1];
+      assert.equal(
+        commandVersion,
+        packageVersion,
+        `README.md:${lineIndex + 1} ${label} has ${commandVersion ?? "no version"}; package.json:${packageVersionLine} has ${packageVersion}.`,
+      );
+    }
   });
 });

@@ -40,5 +40,5 @@
 * [Attack-Surface Inventory](attack-surface.md)
 * [Contributing](contributing.md)
 * [Releasing](releasing.md)
-* [API Deprecations](deprecations.md)
+* [API Deprecation Timeline](deprecations.md)
 * [FAQ](faq.md)

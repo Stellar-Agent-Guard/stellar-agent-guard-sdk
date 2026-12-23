@@ -109,11 +109,22 @@ export async function verifyFrozen(config: AdminRunbookConfig): Promise<GuardSta
 }
 
 export async function rotateAgentKey(config: AdminRunbookConfig): Promise<string> {
+  const currentAgent = await readStoredAgentPubkey(config.server, config.guard);
+  if (currentAgent === null) {
+    throw new Error("AgentPubkey is missing on-chain; cannot compare before rotating");
+  }
+  if (currentAgent === rawAgentHex(config.newAgent)) {
+    throw new Error(`replacement key equals the current AgentPubkey ${currentAgent}`);
+  }
   await config.confirmSecondOperator(
     `rotate agent key on guard ${config.guard} to ${config.newAgent.publicKey()}`,
   );
   return requireAllowed(
-    await submitRotateAgentKey({ ...adminParams(config), newAgent: config.newAgent }),
+    await submitRotateAgentKey({
+      ...adminParams(config),
+      newAgent: config.newAgent,
+      currentAgent,
+    }),
     "rotate_agent_key",
   );
 }

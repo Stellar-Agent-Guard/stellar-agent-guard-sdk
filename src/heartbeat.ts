@@ -321,6 +321,12 @@ export interface HeartbeatHandle {
    * `reason: "timeout"` / `"aborted"` and `settled: false` instead of hanging
    * on a transport that ignores cancellation. No beat is scheduled or sent
    * after the call.
+   *
+   * Calling `stop()` again — concurrently or after it resolved — returns the
+   * same shared result (or, for an already-aborted handle, a resolved
+   * `{ reason: "completed", settled: true }`), never rejects and starts no
+   * extra beat. Stopping after a fatal beat error still resolves with the
+   * documented result; failures are reported through `onError`, not `stop()`.
    */
   stop(options?: HeartbeatStopOptions): Promise<HeartbeatStopResult>;
   /** Epoch ms of the last successfully submitted beat, or `null`. */
