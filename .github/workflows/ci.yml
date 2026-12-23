@@ -79,10 +79,10 @@ jobs:
     name: ci
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      # Issue #693: each gate appends its duration here; the `gate timing
-      # summary` step at the end renders the table, even after a failure.
-      GATE_TIMINGS_FILE: ${{ runner.temp }}/gate-timings.tsv
+    # Issue #693: each gate appends its duration to the default path
+    # `$RUNNER_TEMP/gate-timings.tsv` (see scripts/ci-gate-timing.sh); the
+    # `gate timing summary` step at the end renders the table, even after a
+    # failure. `runner.*` is not an allowed context in a job-level `env:`.
     steps:
       - uses: actions/checkout@v7
         with:
