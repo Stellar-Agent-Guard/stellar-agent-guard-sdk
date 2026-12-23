@@ -126,6 +126,15 @@ is re-checked before decoding, and unknown topics are dropped.
 | Secret rule | `Uint8Array`/`Buffer` values become `[redacted: binary payload]`; functions are dropped; depth and circular references are bounded, so an error object cannot leak a key or a whole envelope |
 | Tests | `tests/unit/logger.test.ts` |
 
+`createRedactingLogger()` exports that same wrapper so a host's own log calls
+get the SDK's redaction, level filtering, receiver preservation and sink
+isolation. The boundary is deliberately shallow and must be stated honestly:
+only calls made through the returned wrapper are protected, and only their
+structured `meta` argument is redacted. Message strings pass verbatim, and the
+original logger remains unprotected if a caller keeps using it directly. Call
+the wrapper with any secret-shaped values placed in `meta`, never interpolated
+into the message.
+
 ## Framework adapters
 
 Adapters sit between an agent framework and the interceptor: LangChain
@@ -173,6 +182,10 @@ changes — not on a schedule.
    duplicating it is how the two documents drift apart.
 5. **When `threat-model.md` gains a threat**, check whether it introduces a new
    boundary; if it does, add a row here and link the two.
+6. **When a PR touches the enforcement path** (`src/tx.ts`, `src/invoke.ts`,
+   `src/policy.ts`, `src/preflight.ts`), complete the
+   [module-level security review checklist](../CONTRIBUTING.md#module-level-security-review-checklist)
+   before approval.
 
 The pass should take minutes, not hours. If it takes longer, the inventory has
 fallen behind and the fix is to bring it current, not to write a longer

@@ -569,6 +569,14 @@ export interface FeeBreakdown {
   totalFeeStroops: bigint;
 }
 
+/** Fee quote for a wrapped envelope, including the increment over its inner fee. */
+export interface FeeBumpBreakdown extends FeeBreakdown {
+  /** Full fee limit encoded by the outer envelope, including the resource fee. */
+  outerFeeStroops: bigint;
+  /** Increment above the inner fee, or null when the supplied outer fee is zero. */
+  bump: { component: "outer_fee"; amountStroops: bigint } | null;
+}
+
 /**
  * Ledger marker for the snapshot a simulation-based quote describes.
  *
@@ -767,23 +775,49 @@ export interface CostWithDecision {
 }
 
 /**
- * Split a simulation's resource fee into the two components a caller is charged.
+ * Split a simulation's resource fee and the declared inner inclusion fee.
  *
- * Pure: no network, no configuration. By default the inclusion fee is the SDK's
- * own declared floor for a single-operation transaction (`INCLUSION_FEE` in
- * `tx.ts`), which is the same value the built envelope uses, so this cannot
- * drift from what is actually submitted. An explicit second argument overrides
- * it for `feeSource: "rpc"` quotes, where the caller asked for a fee-market
- * percentile instead of the floor.
+ * The second argument overrides the SDK floor, including for RPC fee quotes.
+ * An explicit third argument supplies the full fee limit of a Stellar fee-bump
+ * envelope. It supersedes the inner total. Zero denotes an absent outer fee.
  */
 export function feeBreakdown(
   resourceFeeStroops: bigint,
+  inclusionFeeStroops?: bigint,
+): FeeBreakdown;
+export function feeBreakdown(
+  resourceFeeStroops: bigint,
+  inclusionFeeStroops: bigint | undefined,
+  outerFeeStroops: bigint,
+): FeeBumpBreakdown;
+export function feeBreakdown(
+  resourceFeeStroops: bigint,
   inclusionFeeStroops: bigint = BigInt(INCLUSION_FEE),
-): FeeBreakdown {
+  outerFeeStroops?: bigint,
+): FeeBreakdown | FeeBumpBreakdown {
+  const innerFee = resourceFeeStroops + inclusionFeeStroops;
+  const inner = { resourceFeeStroops, inclusionFeeStroops, totalFeeStroops: innerFee };
+  if (outerFeeStroops === undefined) return inner;
+
+  if (
+    [resourceFeeStroops, inclusionFeeStroops, outerFeeStroops].some(
+      (fee) => typeof fee !== "bigint" || fee < 0n,
+    ) ||
+    (outerFeeStroops !== 0n && outerFeeStroops <= innerFee)
+  ) {
+    throw new TypeError(
+      "fee-bump amounts must be non-negative bigints and a positive outer fee must exceed the inner fee",
+    );
+  }
+
   return {
-    resourceFeeStroops,
-    inclusionFeeStroops,
-    totalFeeStroops: resourceFeeStroops + inclusionFeeStroops,
+    ...inner,
+    outerFeeStroops,
+    bump:
+      outerFeeStroops === 0n
+        ? null
+        : { component: "outer_fee", amountStroops: outerFeeStroops - innerFee },
+    totalFeeStroops: outerFeeStroops === 0n ? innerFee : outerFeeStroops,
   };
 }
 

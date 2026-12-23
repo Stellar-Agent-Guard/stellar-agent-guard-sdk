@@ -47,9 +47,9 @@
 #     diagnostic artifact per leg.
 #
 # Every gate is still enforced; none is dropped, and none moved out of `ci`:
-#   typecheck -> `typecheck`        lint      -> `lint`
-#   format    -> `format check`      test      -> `unit tests`
-#   build     -> `build`
+#   secret scan -> `secret scan`     typecheck -> `typecheck`
+#   lint        -> `lint`            format    -> `format check`
+#   test        -> `unit tests`      build     -> `build`
 #   (plus `smoke test export resolution`, `export-map resolution (pack + install
 #    + import)`, `evidence structure check`, and `enforcement-path evidence gate`.)
 # ---------------------------------------------------------------------------
@@ -83,6 +83,9 @@ jobs:
       - name: install
         run: npm ci
 
+      - name: secret scan
+        run: npm run check:secrets
+
       # Cheapest static gates first (~2s each): a typo or lint error should fail
       # the run before the ~14s test suite or the ~6s pack/install step starts.
       - name: typecheck
@@ -99,6 +102,15 @@ jobs:
 
       - name: type-level tests
         run: npm run test:types
+
+      # Docs TypeScript gate (issue #497): every fenced ts/typescript block in
+      # docs/ and the root Markdown is compiled in isolation against the public
+      # surface (`src/index.ts`), so a renamed option cannot leave a page
+      # teaching an API that no longer exists. No network, no build; illustrative
+      # fragments opt out visibly with `no-check: <reason>` or a `pseudocode`
+      # fence. Failures name the Markdown file and line.
+      - name: docs TypeScript snippets
+        run: npm run check:docs
 
       - name: lint
         run: npm run lint
@@ -236,6 +248,9 @@ jobs:
 
       - name: install
         run: npm ci
+
+      - name: secret scan
+        run: npm run check:secrets
 
       - name: typecheck
         run: npm run typecheck

@@ -44,9 +44,23 @@ renamed, with the old name kept as an alias:
 | --- | --- | --- | --- |
 | `PreFlightUndeterminedError` (class extending `Error`) | `GuardUndeterminedError` (class extending `GuardError`) | Renamed; `PreFlightUndeterminedError` remains exported as an alias of the same class | **Breaking** only for code that compares `error.name === "PreFlightUndeterminedError"` or matches that string in logs: `name` is now `"GuardUndeterminedError"`. `instanceof PreFlightUndeterminedError` keeps working. |
 
-Nothing has been deprecated yet: the
-[deprecation tracking table](docs/deprecations.md#deprecation-tracking-table)
-is empty, so there is no `@deprecated` removal to handle in this upgrade.
+The SDK retains the deprecated aliases below for source compatibility. They are
+not removed by this upgrade; use their canonical replacements in new code. The
+[deprecation timeline](docs/deprecations.md#deprecation-tracking-table) records
+their release-version status and the removal policy.
+
+### PreFlightUndeterminedError to GuardUndeterminedError
+
+`PreFlightUndeterminedError` remains an alias of `GuardUndeterminedError`.
+Replace imports and references with `GuardUndeterminedError`; the migration
+details and `error.name` behavior are covered in
+[Step 3](#step-3--renamed-export-and-typed-errors).
+
+### GuardReasonName to GuardReason
+
+`GuardReasonName` remains an alias of `GuardReason`. Replace the type import
+with `GuardReason`; this is a source-compatible rename and requires no runtime
+change.
 
 ### Step 1 — Install and pin
 
@@ -327,12 +341,11 @@ The following function signatures now use branded types:
 
 If your addresses come from user input, API responses, or environment variables, validate them with the new type guards:
 
-```typescript
+```typescript no-check: fragment expects fetchRecipientFromAPI from the surrounding example
 import {
   isContractAddress,
   isAccountAddress,
   PreFlightInterceptor,
-  isContractAddress,
 } from "stellar-agent-guard-sdk";
 
 // Validate a contract address from environment or API
@@ -363,7 +376,7 @@ const policy: PolicyConfig = {
 
 If you have hardcoded, verified addresses (e.g., from your deployment notes), you can use type assertions:
 
-```typescript
+```typescript no-check: fragment expects PolicyConfig from the surrounding example
 import type { ContractAddress, AccountAddress } from "stellar-agent-guard-sdk";
 
 const GUARD = "CAPADGEK457RHKN4RYVUMDJTFHDSG7R5HREQONKLYK7MFKC5WFENPP44" as ContractAddress;
@@ -403,7 +416,7 @@ The SDK now exports four type guard functions:
 
 Validates that a value is a valid Stellar contract address (C...).
 
-```typescript
+```typescript no-check: fragment expects guardId from the surrounding example
 import { isContractAddress } from "stellar-agent-guard-sdk";
 
 if (isContractAddress(guardId)) {
@@ -422,7 +435,7 @@ Checks:
 
 Validates that a value is a valid Stellar account address (G...).
 
-```typescript
+```typescript no-check: fragment expects recipient from the surrounding example
 import { isAccountAddress } from "stellar-agent-guard-sdk";
 
 if (isAccountAddress(recipient)) {
@@ -441,7 +454,7 @@ Checks:
 
 Validates that a value is any valid Stellar StrKey address (either G... or C...).
 
-```typescript
+```typescript no-check: fragment expects maybeAddress from the surrounding example
 import { isStrKeyAddress } from "stellar-agent-guard-sdk";
 
 if (isStrKeyAddress(maybeAddress)) {
@@ -454,7 +467,7 @@ if (isStrKeyAddress(maybeAddress)) {
 
 Validates that a value is a valid raw public key in hex format (64 hex characters).
 
-```typescript
+```typescript no-check: fragment expects agentKey from the surrounding example
 import { isPublicKeyHex } from "stellar-agent-guard-sdk";
 
 if (isPublicKeyHex(agentKey)) {
@@ -467,7 +480,7 @@ if (isPublicKeyHex(agentKey)) {
 
 ### Before (Compiles, Fails at Runtime)
 
-```typescript
+```typescript no-check: fragment expects PolicyConfig from the surrounding example
 const policy: PolicyConfig = {
   assets: [
     "GBRPYHIL2CI3WHZDTOOQFC6EB4CGQOFN4L7MRJE47JREUMB5QFO6YL2", // ❌ Wrong! Account address in assets
@@ -483,7 +496,7 @@ const policy: PolicyConfig = {
 
 ### After (Fails at Compile Time)
 
-```typescript
+```typescript no-check: fragment expects PolicyConfig from the surrounding example
 import { isContractAddress, isAccountAddress, type ContractAddress, type AccountAddress } from "stellar-agent-guard-sdk";
 
 // Proper validation at runtime
@@ -507,7 +520,7 @@ const policy: PolicyConfig = {
 
 Existing tests continue to work with minimal changes. If your tests hardcode addresses, use type assertions:
 
-```typescript
+```typescript no-check: test runner and fixture setup omitted
 import type { ContractAddress, AccountAddress } from "stellar-agent-guard-sdk";
 
 const GUARD = "CAPADGEK457RHKN4RYVUMDJTFHDSG7R5HREQONKLYK7MFKC5WFENPP44" as ContractAddress;
@@ -542,7 +555,7 @@ A: No. Policy structure hasn't changed. Only the TypeScript types have been upda
 
 If you need to temporarily revert to untyped strings while updating your code, the old string-based signatures are available if you cast to `any`:
 
-```typescript
+```typescript no-check: fragment expects PreFlightInterceptor from the surrounding example
 const interceptor = new PreFlightInterceptor({
   guard: "CAPADGEK..." as any, // Circumvent types, not recommended
 });
@@ -558,9 +571,9 @@ However, this negates the safety benefit. We recommend fixing your code to use t
 format it has always been, so no existing log consumer breaks. Persisted
 telemetry can opt in to an envelope instead:
 
-```ts
+```ts no-check: fragment expects serializeEvent from the surrounding example
 // Before — bare v0 line, still supported
-const line = serializeEvent(event);
+const legacyLine = serializeEvent(event);
 
 // After — explicit envelope, recommended for stored records
 const line = serializeEventRecord(event);
@@ -569,7 +582,7 @@ const line = serializeEventRecord(event);
 
 Reading both generations is one call:
 
-```ts
+```ts no-check: fragment expects parseEventRecord from the surrounding example
 const { version, event } = parseEventRecord(line);
 // version: 0 for legacy bare lines, 1 for the current envelope
 ```

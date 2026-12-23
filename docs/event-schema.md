@@ -99,7 +99,7 @@ through `scValToNative` is unaffected.
 `serializeEvent(event: GuardEvent): string` renders one event as a single-line
 canonical JSON string, for shipping to a log sink as JSON-lines:
 
-```ts
+```ts no-check: fragment expects logger from the surrounding example
 logger.info(serializeEvent(event)); // one line per event
 ```
 
@@ -157,13 +157,14 @@ what every existing JSON-lines consumer parses. Persisted records opt in to an
 explicitly versioned envelope instead:
 
 ```ts
-import { serializeEventRecord, parseEventRecord } from "stellar-agent-guard-sdk";
+import { serializeEventRecord, parseEventRecord, type GuardEvent } from "stellar-agent-guard-sdk";
 
+declare const event: GuardEvent;
 const line = serializeEventRecord(event);
 // {"v":1,"event":{"id":"ledger:…","kind":"auth_checked",…}}
 
-const { version, event } = parseEventRecord(line);
-// version === 1; `event` is the same projection serializeEvent() emits.
+const { version, event: parsedEvent } = parseEventRecord(line);
+// version === 1; `parsedEvent` is the same projection serializeEvent() emits.
 ```
 
 - **Envelope:** `{ "v": <positive integer>, "event": <canonical event> }`, `v`
@@ -192,6 +193,43 @@ bare line parses as `version: 0`; a new v1 line carries `v: 1` and the same
 event fields under `event`. Readers that only understand bare records can keep
 reading historical data; to read new data they should switch to
 `parseEventRecord()` (or unwrap `event` after checking `v`).
+
+### Append-only JSON Lines writer — `createJsonLinesWriter()` (issue #427)
+
+`recentJsonLines()` serializes the in-memory ring buffer; it never touches the
+filesystem. Operators who need a durable trail use the Node-only writer from
+`stellar-agent-guard-sdk/fs`:
+
+```ts no-check: fragment expects event from the surrounding example
+import { createJsonLinesWriter } from "stellar-agent-guard-sdk/fs";
+
+const writer = createJsonLinesWriter({
+  path: "guard-events.jsonl",
+  maxBytes: 5_000_000, // omit for one unbounded file
+  maxFiles: 3, // retained rotated files; `path.1` is newest
+  fsync: false,
+});
+
+await writer.write(event);
+await writer.close();
+console.log(writer.count); // records written by this writer
+```
+
+- **One `serializeEventRecord()` line per event**, so every line parses with
+  `parseEventRecord()` and carries the `v: 1` envelope. A reader can stream the
+  file line by line; no SDK is required to decode it.
+- **Rotation is by size**, before a write that would cross `maxBytes`. The
+  current file becomes `path.1`, older files shift up, and at most `maxFiles`
+  rotated files are retained (`0` keeps no history).
+- **Writes are serialized**, so concurrent producers cannot interleave a line;
+  a failed write rejects once and truncates back to the previous length, so the
+  next record never appends to a torn line.
+- **Decoded data, not secrets.** The file holds the event projection — guard,
+  decision, reason, ledger, timestamps, normalized payload. The opt-in `raw`
+  payload is never emitted, and neither are keys or signatures.
+
+The root entry stays browser-safe; the writer is reachable only through the
+`./fs` subpath.
 
 ### Emitting-identity validation before decode (issue #322)
 
@@ -317,7 +355,7 @@ base64 `ScVal`-XDR form, not decoded JSON.
 **The call.** One page of the listener's loop decodes both events; you never
 hand-parse the topics.
 
-```ts
+```ts no-check: fragment expects server from the surrounding example
 import { GuardTelemetryListener } from "stellar-agent-guard-sdk";
 
 const listener = new GuardTelemetryListener({ server, guard: GUARD });
@@ -328,7 +366,7 @@ const [decision, heartbeat] = page.events; // GuardEvent[]
 **The decoded `GuardEvent`s.** Comments mark the fields that carry the stream's
 meaning; the full field list with stability tiers is the reference table above.
 
-```ts
+```ts no-check: fragment expects decision from the surrounding example
 decision;
 // {
 //   id: "ledger:74751b83…:event_auth_checked",   // stable id — see “Event identity”
@@ -402,7 +440,7 @@ also what `telemetryFromDecision()` calls for you when you already hold a blocke
 `PreFlightDecision`. Pass the guard address so the diagnostic `id` is scoped to
 the right contract.
 
-```ts
+```ts no-check: fragment expects diagnosticEvent from the surrounding example
 import { guardEventsFromDiagnostics, explainReason } from "stellar-agent-guard-sdk";
 
 const [blocked] = guardEventsFromDiagnostics([diagnosticEvent], GUARD);
@@ -410,7 +448,7 @@ const [blocked] = guardEventsFromDiagnostics([diagnosticEvent], GUARD);
 
 **The decoded `GuardEvent`.**
 
-```ts
+```ts no-check: fragment expects blocked from the surrounding example
 blocked;
 // {
 //   id: "diag:1f0c…",                // sha256 of the content — a block has no tx to anchor on
@@ -428,7 +466,7 @@ blocked;
 
 **Explanation lookup and operator interpretation.**
 
-```ts
+```ts no-check: fragment expects explainReason from the surrounding example
 explainReason(blocked.decision!.reason ?? "");
 // "The transfer amount exceeds the policy's per-transaction cap."
 ```
@@ -546,7 +584,7 @@ silence should not be indistinguishable from a contract vocabulary change, and a
 host may not have configured a logger to read the debug count. The listener
 therefore exposes the decoded names and per-page counts as optional observability:
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 const page = await listener.poll({ startLedger });
 for (const { topic, count } of page.unknownTopics) {
   alerting.unknownTopic(topic, count);
@@ -635,7 +673,7 @@ appears to approve everything (the motivating failure in #7).
 
 `watchAll()` follows both streams as one iterator of `GuardEvent`:
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 for await (const event of listener.watchAll({
   startLedger,
   // Batches of guardEventsFromDiagnostics(...) / telemetryFromDecision(...),
@@ -740,7 +778,7 @@ Delivery is the optional `watch({ onGap })` callback. Without it, behaviour is
 unchanged and the listener stays silent. A throwing `onGap` is isolated — it
 cannot break the stream (the same contract as `invoke()`'s `onStep`).
 
-```ts
+```ts no-check: fragment expects listener from the surrounding example
 for await (const events of listener.watch({
   cursor: saved.cursor,
   resumeLedger: saved.ledger, // the last ledger already consumed

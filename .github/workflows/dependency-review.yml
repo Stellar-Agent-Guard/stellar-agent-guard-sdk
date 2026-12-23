@@ -16,7 +16,7 @@
 # surfaced in the job summary but do not fail the build.
 #
 # ALLOWLIST: if a flagged advisory is reviewed and accepted, add its GHSA id to
-# `allow-ghsas` below (a YAML list). This is the only sanctioned suppression —
+# the action's `allow-ghsas` input. This is the only sanctioned suppression —
 # never add `|| true`, `continue-on-error`, or drop the step.
 #
 # REQUIREMENTS: this action reads the GitHub Dependency graph, which is enabled
@@ -51,5 +51,3 @@ jobs:
         uses: actions/dependency-review-action@v4
         with:
           fail-on-severity: high
-          # Reviewed and accepted advisories go here as GHSA ids. Empty today.
-          allow-ghsas: []

@@ -45,6 +45,17 @@ npm run test:pack      # packed tarball ships dist + metadata only (issue #49)
 npm run test:packed-install # clean production-only consumer installs the tarball
 ```
 
+### Release dry run on pull requests
+
+`.github/workflows/release-dry-run.yml` runs the packaging path on any PR that
+touches `package.json`, `src/`, the build config or the publish workflow (and on
+manual `workflow_dispatch`). It runs `npm pack --dry-run`, the published-file-set
+assertion (`npm run test:pack`) and `npm publish --dry-run` with **no token and
+no publish permission** — `permissions: contents: read`, no `id-token`, no
+`NPM_TOKEN`. A broken lifecycle script or a `files` regression therefore fails
+the PR instead of the release. The tarball file list is written to the job
+summary. The required `ci` check is unchanged; this job is additive.
+
 Checklist:
 
 - [ ] All gates green on the release commit (not "green yesterday").
@@ -79,6 +90,15 @@ Checklist:
       [`RELEASE_TEMPLATE.md`](../.github/RELEASE_TEMPLATE.md) agrees with it — the
       changelog is the cross-version source, the release body the per-tag record
       (issue #6 decided "yes"; executed in issue #81).
+- [ ] The changelog and the publishing history agree.
+      `tests/unit/changelog-release-parity.test.ts` fails when a version named in
+      [`docs/publishing-history.md`](publishing-history.md), or the `package.json`
+      version, has no `CHANGELOG.md` section. A deliberate gap needs a marker with
+      a reason next to the affected entry, removed once the section exists:
+
+      ```html
+      <!-- changelog-parity: no-entry 0.1.1: reason -->
+      ```
 - [ ] `package.json` version bumped with the command, not by hand:
 
   ```bash
@@ -117,6 +137,29 @@ mkdir /tmp/sags-smoke && cd /tmp/sags-smoke && npm init -y >/dev/null
 npm install stellar-agent-guard-sdk
 node -e "import('stellar-agent-guard-sdk').then(m => console.log('OK', Object.keys(m).length, 'exports'))"
 ```
+
+### Fill in the release notes
+
+Copy [`RELEASE_TEMPLATE.md`](../.github/RELEASE_TEMPLATE.md) into the GitHub
+Release for the tag, once the `publish` run is green. Every section stays in the
+body: write "None." in one that has nothing to say, because a missing section
+looks the same as a forgotten one.
+
+- [ ] **Release details** come from the publish output, not from a local pack. The
+      tarball name and SHA-256 are in the `publish` run summary; the integrity
+      hash is what the registry serves:
+
+      ```bash
+      npm view stellar-agent-guard-sdk@<version> dist.tarball dist.integrity
+      ```
+- [ ] **Provenance** states what the registry shows for this version. The command
+      prints nothing when no attestation was published; say so in the notes:
+
+      ```bash
+      npm view stellar-agent-guard-sdk@<version> dist.attestations
+      ```
+- [ ] **Breaking changes**, **Security** and the remaining sections are taken from
+      this version's `CHANGELOG.md` section, and agree with it.
 
 If any step disagrees with the tag, **do not delete the version on npm** —
 publish a patch. Deletion breaks consumers whose lockfiles reference the
