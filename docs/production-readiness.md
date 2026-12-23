@@ -109,6 +109,19 @@ pages.
 
 **RECOMMENDED**
 
+- [ ] Track the live handle's `lateBeats` and `longestGapMs` as grace-budget
+      diagnostics. A missed grace-budget beat is an accepted heartbeat whose
+      gap from the preceding observed acceptance exceeds
+      `dms_grace_secs × 1000 / 3` milliseconds; equality does not count.
+      The first gap starts at scheduler startup (or the saved heartbeat start
+      timestamp on restart, which is an approximation). These local acknowledgement
+      times include slow RPC responses and retries; a failed or skipped submission
+      does not reset the gap. A gap is measured when acceptance is observed,
+      not while a submission is pending. Without a known nonzero grace window,
+      `lateBeats` stays zero but `longestGapMs` is still measured. Both counters
+      are readable during operation and after stop; they are advisory, not
+      on-chain timing or proof against expiry. The existing `missedBeats`
+      continues to count timer-skew breaches and skipped cadence slots.
 - [ ] Alert on `onBeat`'s `lateMs` and on `missedBeats` growth, not only on
       failure.
 - [ ] Document the [unfreeze procedure](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/docs/functions/freeze-unfreeze.md)

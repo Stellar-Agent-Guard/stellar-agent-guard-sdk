@@ -228,6 +228,80 @@ describe("startHeartbeat", () => {
     await handle.stop();
   });
 
+  it("reports grace-budget gaps while running, including slow acknowledgements", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    let release: (() => void) | undefined;
+    const handle = await startHeartbeat(
+      baseOptions({
+        graceSecs: 3,
+        now: clock.now,
+        wait: clock.wait,
+        submit: async () => {
+          submissions += 1;
+          if (submissions === 3) {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          if (submissions === 4) throw new Error("rpc down");
+          return {};
+        },
+      }),
+    );
+    await clock.tick(); // first acceptance at 0
+    assert.equal(handle.lateBeats, 0);
+    assert.equal(handle.longestGapMs, 0);
+    await clock.tick(); // next acceptance at exactly grace / 3
+    assert.equal(handle.longestGapMs, 1000);
+    assert.equal(handle.lateBeats, 0, "equality is not a missed grace-budget beat");
+    await clock.tick(); // third submission starts at 2000, but does not settle
+    assert.equal(handle.lateBeats, 0, "an in-flight beat is not yet accepted");
+    clock.advanceTo(2501);
+    release!();
+    await flush();
+    assert.equal(handle.longestGapMs, 1501);
+    assert.equal(handle.lateBeats, 1);
+    await clock.tick(); // failed submission at 3000 does not reset the gap
+    assert.equal(handle.lateBeats, 1);
+    await clock.tick(); // accepted at 4000, gap 1499
+    assert.equal(handle.longestGapMs, 1501);
+    assert.equal(handle.lateBeats, 2);
+    await clock.tick(); // accepted at 5000, exactly at threshold
+    assert.equal(handle.lateBeats, 2);
+    await handle.stop();
+    assert.equal(handle.longestGapMs, 1501);
+    assert.equal(handle.lateBeats, 2);
+  });
+
+  it("distinguishes integer gaps around a fractional one-third grace budget", async () => {
+    const clock = fakeClock();
+    const handle = await startHeartbeat(
+      baseOptions({ graceSecs: 4n, now: clock.now, wait: clock.wait }),
+    );
+    await clock.tick();
+    clock.advanceTo(1333);
+    await clock.tick();
+    assert.equal(handle.longestGapMs, 1333);
+    assert.equal(handle.lateBeats, 0);
+    clock.advanceTo(2667);
+    await clock.tick();
+    assert.equal(handle.longestGapMs, 1334);
+    assert.equal(handle.lateBeats, 1);
+    await handle.stop();
+  });
+
+  it("tracks accepted gaps without inventing a grace threshold", async () => {
+    const clock = fakeClock();
+    const handle = await startHeartbeat(baseOptions({ now: clock.now, wait: clock.wait }));
+    await clock.tick();
+    clock.advanceTo(4000);
+    await clock.tick();
+    assert.equal(handle.longestGapMs, 4000);
+    assert.equal(handle.lateBeats, 0);
+    await handle.stop();
+  });
+
   it("routes submission failures to onError instead of an unhandled rejection", async () => {
     const clock = fakeClock();
     const errors: unknown[] = [];
