@@ -32,6 +32,8 @@ import {
   InvalidInputError,
   RateLimitedError,
   SimulationError,
+  redactedErrorMessage,
+  sanitizeSurfacedError,
 } from "./errors.ts";
 import { Semaphore } from "./semaphore.ts";
 import { enforceCall, RpcTimeoutError, timeoutOutcome, withRpcAbort } from "./invoke.ts";
@@ -725,16 +727,17 @@ type CacheLookup =
  * can never be reported as `admissible`.
  */
 function undeterminedFromThrow(cause: unknown): PreFlightDecision {
-  const detail = cause instanceof Error ? cause.message : String(cause);
+  const safeCause = sanitizeSurfacedError(cause);
+  const detail = redactedErrorMessage(safeCause);
   const message = `pre-flight enforcement failed unexpectedly: ${detail}`;
   return {
     allowed: false,
     kind: "undetermined",
     detail: message,
     error:
-      cause instanceof GuardUndeterminedError
-        ? cause
-        : new GuardUndeterminedError(message, { stage: "preflight", cause, detail }),
+      safeCause instanceof GuardUndeterminedError
+        ? safeCause
+        : new GuardUndeterminedError(message, { stage: "preflight", cause: safeCause, detail }),
   };
 }
 
@@ -1259,14 +1262,14 @@ export class PreFlightInterceptor {
         void Promise.resolve(returned).catch((error: unknown) => {
           this.logger.warn("pre-flight onVerdict observer rejected; verdict is unchanged", {
             guard: this.config.guard,
-            error: error instanceof Error ? error.message : String(error),
+            error: redactedErrorMessage(error),
           });
         });
       }
     } catch (error) {
       this.logger.warn("pre-flight onVerdict observer threw; verdict is unchanged", {
         guard: this.config.guard,
-        error: error instanceof Error ? error.message : String(error),
+        error: redactedErrorMessage(error),
       });
     }
   }
@@ -1354,7 +1357,12 @@ export class PreFlightInterceptor {
         attempts: 2,
         cause: result.cause,
       });
-      return { kind: "error", detail: error.message, error, diagnosticEvents: [] };
+      return {
+        kind: "error",
+        detail: redactedErrorMessage(error),
+        error: sanitizeSurfacedError(error),
+        diagnosticEvents: [],
+      };
     } finally {
       release();
     }
@@ -1430,7 +1438,7 @@ export class PreFlightInterceptor {
           allowed: false,
           kind: "undetermined",
           detail: `enforced simulation returned an invalid resource fee: ${
-            cause instanceof Error ? cause.message : String(cause)
+            redactedErrorMessage(cause)
           }`,
           error:
             cause instanceof GuardError
@@ -1565,7 +1573,7 @@ export class PreFlightInterceptor {
       return {
         allowed: false,
         kind: "undetermined",
-        detail: error.message,
+        detail: redactedErrorMessage(error),
         error,
       };
     };
@@ -1656,7 +1664,7 @@ export class PreFlightInterceptor {
     let stagingUnavailableError: unknown;
 
     const describeUnavailable = (source: string, error: unknown): string => {
-      const reason = error instanceof Error ? `: ${error.message}` : "";
+      const reason = error instanceof Error ? `: ${redactedErrorMessage(error)}` : "";
       return (
         `batch staging state unavailable: could not read the guard ${source}${reason}; ` +
         "the rolling window cap cannot be evaluated for this transfer"
@@ -1860,7 +1868,7 @@ export class PreFlightInterceptor {
       if (cause instanceof GuardBlockedError || cause instanceof GuardUndeterminedError) {
         throw cause;
       }
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const message = redactedErrorMessage(cause);
       throw new GuardUndeterminedError(message, {
         stage: "preflight",
         cause,
@@ -1907,7 +1915,7 @@ export class PreFlightInterceptor {
       if (cause instanceof GuardBlockedError || cause instanceof GuardUndeterminedError) {
         throw cause;
       }
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const message = redactedErrorMessage(cause);
       throw new GuardUndeterminedError(message, {
         stage: "preflight",
         cause,

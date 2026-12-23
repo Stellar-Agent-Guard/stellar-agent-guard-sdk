@@ -123,8 +123,8 @@ is re-checked before decoding, and unknown topics are dropped.
 | Untrusted input | host-supplied logger and metadata objects |
 | Public output | whatever the host logger writes |
 | Fail-closed behaviour | `SILENT_LOGGER` is the default: nothing is written unless a logger is supplied. Metadata is sanitized before it reaches the sink |
-| Secret rule | `Uint8Array`/`Buffer` values become `[redacted: binary payload]`; functions are dropped; depth and circular references are bounded, so an error object cannot leak a key or a whole envelope |
-| Tests | `tests/unit/logger.test.ts` |
+| Secret rule | Known sensitive keys (private/secret/signer/signature/raw/diagnostic/payload/argument/args/password/passphrase/credential/authorization/token/API-key/access-key/seed/mnemonic) are removed at any depth in any casing, including inside `Error` causes and arrays; URL credentials in metadata and messages are stripped while host and path remain; `Uint8Array`/`Buffer` values become `[redacted: binary payload]`; functions are dropped; depth and circular references are bounded, so an error object cannot leak a key or a whole envelope. `tests/unit/transport.test.ts` proves RPC URL tokens never appear in error messages, JSON error fields or logger output for connection failures, timeouts and HTTP errors in both the `server` and `url` transport forms |
+| Tests | `tests/unit/logger.test.ts`, `tests/unit/transport.test.ts` |
 
 `createRedactingLogger()` exports that same wrapper so a host's own log calls
 get the SDK's redaction, level filtering, receiver preservation and sink
