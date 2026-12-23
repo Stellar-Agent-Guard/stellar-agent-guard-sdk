@@ -16,7 +16,11 @@
 # record the run's output in the evidence file instead.
 name: live-suite
 
-# Issue #98: Serialise live-suite runs on GitHub Actions to prevent race conditions on the shared fixture
+# Issue #98: Serialise live-suite runs on GitHub Actions to prevent race conditions on the shared fixture.
+# Issues #692/#694: this is deliberately serialising, not cancel-in-progress. A
+# cancelled live run can leave the shared on-chain fixture in an unknown state
+# and hides the testnet drift this workflow exists to catch; a queued run is
+# cheap, a half-run is not. See docs/releasing.md.
 concurrency: live-suite
 
 on:

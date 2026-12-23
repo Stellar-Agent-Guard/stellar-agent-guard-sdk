@@ -113,6 +113,27 @@ npm 2FA/automation-token setup — a second person cannot publish without it, an
 that credential is **outside this repo** by design. Do not work around a missing
 token with an alternate secret name.
 
+## Workflow concurrency and timeouts
+
+Every job in `.github/workflows` has an explicit `timeout-minutes`, so a hung
+step cannot hold a runner for hours. `npm run check:workflows` audits this and
+fails when a new job appears without one; the unit suite also runs the audit.
+
+Concurrency is set per workflow (issues #692 and #694):
+
+| Workflow | Concurrency | Why |
+| --- | --- | --- |
+| `ci` | `${{ github.workflow }}-${{ github.ref }}`, **cancel** | A newer push makes the older required check stale. The job name stays `ci`, so branch protection still matches. |
+| `release-dry-run`, `dependency-review`, `links` | workflow + ref, **cancel** | Read-only checks; the newest result is the only one that matters. |
+| `publish` | workflow + ref, **no cancel** | A publish is not recoverable halfway. A newer tag run must wait rather than cancel an upload that may already have reached the registry. |
+| `live-suite` | serialised group, **no cancel** | A cancelled live run can leave the shared on-chain fixture in an unknown state and hides the testnet drift the workflow exists to catch. A queued run is cheap; a half-run is not. |
+| `mutation`, `fixture-drift` | serialised group, **no cancel** | Scheduled report jobs; serialising avoids duplicate issue edits and artifact runs. |
+
+To see a superseded run cancelled, push twice to the same branch in quick
+succession. The older `ci` run shows **Cancelled** in the Actions UI with the
+reason that a newer run in the same concurrency group superseded it. No
+required-check name changes, so the branch-protection ruleset is unchanged.
+
 ## Post-publish verification
 
 ```bash

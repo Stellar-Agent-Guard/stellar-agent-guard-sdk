@@ -60,6 +60,16 @@ on:
     branches: [main]
   pull_request:
 
+# Issue #692: a quick series of pushes used to leave several obsolete `ci`
+# runs competing for runners and reporting stale checks. Keying the group on
+# the workflow and the ref cancels the older run when a newer one starts. The
+# job name stays `ci`, so branch protection still matches the required check.
+# The publish and live-suite workflows deliberately do NOT use
+# `cancel-in-progress: true`; the reason is recorded in docs/releasing.md.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 # Read-only: CI inspects the repo and runs tests; it never writes to it.
 permissions:
   contents: read
@@ -69,6 +79,10 @@ jobs:
     name: ci
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Issue #693: each gate appends its duration here; the `gate timing
+      # summary` step at the end renders the table, even after a failure.
+      GATE_TIMINGS_FILE: ${{ runner.temp }}/gate-timings.tsv
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,7 +100,7 @@ jobs:
       # Cheapest static gates first (~2s each): a typo or lint error should fail
       # the run before the ~14s test suite or the ~6s pack/install step starts.
       - name: typecheck
-        run: npm run typecheck
+        run: bash scripts/ci-gate-timing.sh "typecheck" "npm run typecheck"
 
       # The strictness ratchet (issue #137): `strict`,
       # `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` are on, and
@@ -95,10 +109,10 @@ jobs:
       # `typecheck` alone cannot catch that: turning a flag off makes typecheck
       # *pass* more easily, not fail.
       - name: strictness ratchet
-        run: npm run check:strict-ratchet
+        run: bash scripts/ci-gate-timing.sh "strictness ratchet" "npm run check:strict-ratchet"
 
       - name: type-level tests
-        run: npm run test:types
+        run: bash scripts/ci-gate-timing.sh "type-level tests" "npm run test:types"
 
       # Docs TypeScript gate (issue #497): every fenced ts/typescript block in
       # docs/ and the root Markdown is compiled in isolation against the public
@@ -107,23 +121,25 @@ jobs:
       # fragments opt out visibly with `no-check: <reason>` or a `pseudocode`
       # fence. Failures name the Markdown file and line.
       - name: docs TypeScript snippets
-        run: npm run check:docs
+        run: bash scripts/ci-gate-timing.sh "docs TypeScript snippets" "npm run check:docs"
 
       - name: lint
-        run: npm run lint
+        run: bash scripts/ci-gate-timing.sh "lint" "npm run lint"
 
       # Formatting gate (issue #138): Prettier owns whitespace, so review no
       # longer re-litigates it. Golden/evidence fixtures and hand-wrapped
       # Markdown are excluded in `.prettierignore` with the rationale there.
       - name: format check
-        run: npm run format:check
+        run: bash scripts/ci-gate-timing.sh "format check" "npm run format:check"
 
       - name: unit tests
         id: unit-tests-prebuild
         run: |
-          mkdir -p ci-diagnostics
-          set -o pipefail
-          npm test 2>&1 | tee ci-diagnostics/unit-tests-prebuild.tap
+          bash scripts/ci-gate-timing.sh "unit tests (prebuild)" '
+            mkdir -p ci-diagnostics
+            set -o pipefail
+            npm test 2>&1 | tee ci-diagnostics/unit-tests-prebuild.tap
+          '
 
       # Coverage floor on the verdict-critical path (src/preflight.ts,
       # src/policy.ts, src/invoke.ts). `c8` reads `.c8rc.json`, so the floor
@@ -133,64 +149,68 @@ jobs:
       - name: coverage floor (verdict-critical path)
         id: coverage-floor
         run: |
-          set -o pipefail
-          npm run test:coverage:floor 2>&1 | tee ci-diagnostics/coverage-floor.log
+          bash scripts/ci-gate-timing.sh "coverage floor (verdict-critical path)" '
+            set -o pipefail
+            npm run test:coverage:floor 2>&1 | tee ci-diagnostics/coverage-floor.log
+          '
 
       - name: build
-        run: npm run build
+        run: bash scripts/ci-gate-timing.sh "build" "npm run build"
 
       # Browser-safe core (issue #325): bundle the built root entry for the
       # browser with no `node:*` externals. A Node-only import reachable from
       # the root entry fails here instead of in a consumer's bundler.
       - name: browser root-entry smoke test
-        run: npm run test:browser
+        run: bash scripts/ci-gate-timing.sh "browser root-entry smoke test" "npm run test:browser"
 
       # Packed-consumer declaration smoke test (issue #327): pack the built
       # package, install it into a temp consumer, and compile a fixture that
       # imports only public values/types. Source-tree typecheck cannot see a
       # missing or mis-pathed declaration in the published tarball.
       - name: packed-consumer TypeScript declarations
-        run: npm run test:types:packed
+        run: bash scripts/ci-gate-timing.sh "packed-consumer TypeScript declarations" "npm run test:types:packed"
 
       - name: unit tests
         id: unit-tests-postbuild
         run: |
-          set -o pipefail
-          npm test 2>&1 | tee ci-diagnostics/unit-tests-postbuild.tap
+          bash scripts/ci-gate-timing.sh "unit tests (postbuild)" '
+            set -o pipefail
+            npm test 2>&1 | tee ci-diagnostics/unit-tests-postbuild.tap
+          '
 
       - name: smoke test export resolution
-        run: npm run test:smoke
+        run: bash scripts/ci-gate-timing.sh "smoke test export resolution" "npm run test:smoke"
 
       # Pack the tarball, install it into a temp consumer, and import the root
       # and every declared subpath through a real resolver — and prove that a
       # path *not* in the export map is refused. The smoke step above imports
       # dist/ in-place; this one exercises the published artifact.
       - name: export-map resolution (pack + install + import)
-        run: npm run test:exports
+        run: bash scripts/ci-gate-timing.sh "export-map resolution (pack + install + import)" "npm run test:exports"
 
       # Install the packed tarball in a production-only consumer outside the
       # workspace, then import the root and adapter exports and typecheck a
       # typed invocation path against the declarations shipped in the tarball.
       - name: clean packed-install consumer
-        run: npm run test:packed-install
+        run: bash scripts/ci-gate-timing.sh "clean packed-install consumer" "npm run test:packed-install"
 
       - name: published-file-set check
-        run: npm run test:pack
+        run: bash scripts/ci-gate-timing.sh "published-file-set check" "npm run test:pack"
 
       # Are the Types Wrong? check for packed package (issue #501)
       - name: are the types wrong check (packed tarball)
-        run: npm run check:attw
+        run: bash scripts/ci-gate-timing.sh "are the types wrong check (packed tarball)" "npm run check:attw"
 
       # Browser-consumer bundle-size canary (issue #145, #494): budgets root and
       # shape-specific imports (dashboard, root full, PreFlightInterceptor, CostPreChecker, ./fs)
       # with esbuild (minify, ESM), and fails on budget breach.
       - name: bundle-size canary (dashboard & import shapes)
-        run: npm run check:bundle-size
+        run: bash scripts/ci-gate-timing.sh "bundle-size canary (dashboard & import shapes)" "npm run check:bundle-size"
 
       # Informational only, never gating: compares current median times against
       # the committed baseline in docs/benchmarks.md with tolerance (issue #495).
       - name: decode-path benchmarks (informational)
-        run: npm run bench:compare
+        run: bash scripts/ci-gate-timing.sh "decode-path benchmarks (informational)" "npm run bench:compare"
         continue-on-error: true
 
       # Structural validation of the evidence record (issue #65): asserts the
@@ -198,7 +218,7 @@ jobs:
       # shape drifts. This is what stops the file-list gate below going vacuously
       # green on a document nothing can parse. No network, no secret.
       - name: evidence structure check
-        run: node scripts/check-enforcement-evidence.ts --check-structure
+        run: bash scripts/ci-gate-timing.sh "evidence structure check" "node scripts/check-enforcement-evidence.ts --check-structure"
 
       # A PR that changes the enforcement path must ship fresh live-testnet
       # evidence in the same PR. This checks the file list only: no network, no
@@ -208,8 +228,18 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch --no-tags origin "$BASE_REF"
-          node scripts/check-enforcement-evidence.ts "origin/$BASE_REF" HEAD
+          bash scripts/ci-gate-timing.sh "enforcement-path evidence gate" '
+            git fetch --no-tags origin "$BASE_REF"
+            node scripts/check-enforcement-evidence.ts "origin/$BASE_REF" HEAD
+          '
+
+      # Issue #693: the table is written even when an earlier gate failed, so a
+      # reviewer sees which gate was slow or red without opening the raw log.
+      # scripts/render-gate-timings.sh omits the table (and exits 0) when the
+      # token cannot write the summary, as on some fork PRs.
+      - name: gate timing summary
+        if: always()
+        run: bash scripts/render-gate-timings.sh
 
       # Failure-only by design: green runs store no artifact. The directory
       # includes TAP from both unit-test invocations and the c8 coverage summary.

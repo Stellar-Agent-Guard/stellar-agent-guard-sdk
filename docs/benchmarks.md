@@ -72,6 +72,21 @@ derived from any committed baseline would flake on exactly the runner class CI
 uses. The honest use of a benchmark is a before/after comparison recorded in a
 PR's description, on a machine where the only thing that changed is the code.
 
+## CI gate timing summary (issue #693)
+
+The required `ci` job records the wall-clock duration of every gate with
+`scripts/ci-gate-timing.sh` and appends the result to a TSV in `$RUNNER_TEMP`.
+A final `gate timing summary` step (`if: always()`) renders a table of gate,
+pass/fail state, duration and exit code with `scripts/render-gate-timings.sh`.
+This makes a slow gate visible on the PR without opening the raw log — for
+example, it shows the test suite or the pack/install checks regressing even when
+the run stays green.
+
+The table uses shell timestamps only (no extra dependency) and never fails the
+job. If the token cannot write `$GITHUB_STEP_SUMMARY` (some fork PRs), the step
+prints a notice and skips the table. These numbers are diagnostic only; they do
+not gate a merge, for the same reason the benchmarks below do not.
+
 ## Automated comparison & tolerance model (issue #495)
 
 To catch regressions without manually inspecting raw console outputs:

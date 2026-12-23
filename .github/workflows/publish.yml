@@ -12,6 +12,14 @@ on:
     tags:
       - "v*"
 
+# Issue #694: a publish is not recoverable halfway. Two tag runs must never
+# race and a newer run must not cancel an older one mid-upload, so this group
+# is serialised with cancel-in-progress explicitly false. See
+# docs/releasing.md for the full rationale.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
