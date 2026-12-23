@@ -139,3 +139,27 @@ The dependency gate is [`.github/workflows/dependency-review.yml`](../.github/wo
   check, add `dependency-review` to the branch-protection ruleset — it is kept
   out of `ci.yml` so that the `ci` job stays the single, secret-free required
   check it is documented to be.
+
+## Secret scanning
+
+`npm run check:secrets` runs in both the required `ci` job and the Windows
+offline-gates job. It scans every existing text file tracked by Git and fails
+with a non-zero status when it finds a match. Detection output contains only
+the file, line number and pattern name; it never prints the matched credential
+or source line.
+
+The configured patterns cover:
+
+- Stellar secret seeds (`S` plus 55 Base32 characters) and PEM/OpenSSH private
+  key markers.
+- GitHub personal/OAuth/app/fine-grained token prefixes, AWS access key IDs,
+  Slack tokens, Stripe secret/restricted keys, Google API keys, OpenAI API keys
+  and npm tokens.
+
+This is a best-effort pattern scan, not proof that a repository is secret-free.
+If a match is a false positive, first prefer changing the example so it no
+longer resembles a credential. If a test must preserve a *synthetic* fixture
+value, add an allowlist entry in `scripts/check-secrets.ts` scoped to that exact
+value and exact fixture path, with a justification; do not allowlist a broad
+pattern, directory or real credential. The scanner self-test creates a fake
+seed in memory, so no complete seed needs to be committed as a test vector.

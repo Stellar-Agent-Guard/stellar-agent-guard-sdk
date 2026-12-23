@@ -393,6 +393,84 @@ describePolicy(policy);
 describePolicy(policy, { detail: true, nowSecs: 1_700_000_000 });
 ```
 
+#### Reading a policy diff in review
+
+`formatPolicyDiff()` says what changed. It does not say whether the change gives the agent more authority, and that is the question a reviewer has to answer. Read each line as one of two directions:
+
+- **Widening** — the guard would authorize something it refuses today.
+- **Narrowing** — the guard would refuse something it authorizes today.
+
+> **A widening change needs a second reviewer.** One widening line is enough, however many narrowing lines sit beside it: the directions do not cancel out. When a line's direction is unclear, treat it as widening.
+
+A proposal that looks mixed:
+
+```ts
+import {
+  DEFAULT_GUARD_POLICY,
+  formatPolicyDiff,
+  policyDiff,
+  unsafeAccountAddress,
+  unsafeContractAddress,
+  type ReadonlyPolicyConfig,
+} from "stellar-agent-guard-sdk";
+
+const VENDOR = unsafeAccountAddress("GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH");
+const TREASURY = unsafeAccountAddress("GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H");
+const DEX = unsafeContractAddress("CAJJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4LNU");
+
+const installed: ReadonlyPolicyConfig = {
+  ...DEFAULT_GUARD_POLICY,
+  per_tx_cap: 250n,
+  window_cap: 1_000n,
+  protocols: [{ contract: DEX, fns: ["swap"] }],
+  recipients: [VENDOR],
+  blocked_recipients: [TREASURY],
+};
+const proposed: ReadonlyPolicyConfig = {
+  ...installed,
+  per_tx_cap: 500n,
+  window_cap: 800n,
+  protocols: [{ contract: DEX, fns: null }],
+  recipients: [TREASURY],
+  blocked_recipients: [],
+};
+
+console.log(formatPolicyDiff(policyDiff(installed, proposed)));
+```
+
+It prints exactly:
+
+```text
+~ per_tx_cap: 250 -> 500
+~ window_cap: 1000 -> 800
+~ protocols[0].fns: [swap] -> null
+- recipients[0]: GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH
++ recipients[0]: GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H
+- blocked_recipients[0]: GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H
+```
+
+| Line | Direction | Why |
+| --- | --- | --- |
+| `per_tx_cap: 250 -> 500` | Widening | A single transfer may be twice as large. |
+| `window_cap: 1000 -> 800` | Narrowing | Less can be spent per rolling window. |
+| `protocols[0].fns: [swap] -> null` | Widening | `null` means *any* function on that contract. It is not an empty list. |
+| `- recipients[0]` | Narrowing | An allowlisted recipient is gone. |
+| `+ recipients[0]` | Widening | A new recipient can be paid. |
+| `- blocked_recipients[0]` | Widening | A removal, but of a restriction. |
+
+This proposal needs a second reviewer: four of its six lines widen, even though the window cap went down.
+
+`+` and `-` are not directions. They report the entry's [`PolicyChange`](../src/policy-diff.ts) `kind` (`added`, `removed` or `changed`), so removing a block or a `recipient_window_caps` entry shows as `-` and still widens. `PolicyChange` has no direction field in this version; judge from its `field`, `before` and `after`, whose exact semantics are documented on that type.
+
+Four fields are easy to misread:
+
+- `window_secs`: a **shorter** window widens, because the same `window_cap` is available again sooner.
+- `dms_grace_secs`, `active_until` and `protocol_calls_per_window`: `0` switches the limit off, so a change **to** `0` widens although the number went down.
+- `active_from`: an earlier start widens.
+- `paused`: `true -> false` widens everything the policy allows.
+
+To put the check in front of an operator before submission, `previewSetPolicy()` returns the same `diff` against the policy installed on chain.
+
 #### Freezing a policy without taking ownership (issue #293)
 
 `freezePolicy(policy)` is the immutable boundary helper: it returns a policy whose properties and every nested collection are frozen, so a later mutation throws in strict mode (ESM modules are always strict) instead of silently producing a wrong verdict. It returns `ReadonlyPolicyConfig`, the type the SDK's internal consumers use.
