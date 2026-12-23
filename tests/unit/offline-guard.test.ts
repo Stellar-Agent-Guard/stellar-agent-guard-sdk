@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { spawnFile } from "./spawn-file.ts";
 import {
   guardedStackFrame,
@@ -20,9 +20,10 @@ import {
 } from "./offline-guard.ts";
 
 const ROOT = resolve(join(fileURLToPath(import.meta.url), "..", "..", ".."));
-// `--import` and `--test` take URL specifiers: a bare Windows path such as
-// `D:\...` is parsed as the `d:` URL scheme by the ESM loader.
-const GUARD = pathToFileURL(join(ROOT, "tests/unit/offline-guard.ts")).href;
+// Relative on purpose: on Windows an absolute `D:\...` path passed to
+// `--import` is parsed as the `d:` URL scheme. The runner starts this file
+// with `cwd: ROOT`.
+const GUARD = "./tests/unit/offline-guard.ts";
 
 const PROBE = `
 import { test } from "node:test";

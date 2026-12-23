@@ -108,7 +108,10 @@ function nodeArgs(plan: RunPlan, coverage: boolean, watch: boolean): string[] {
   const args: string[] = [];
   for (const loader of SHARED_IMPORTS) args.push("--import", loader);
   if (plan.offlineGuardDirs.length > 0) {
-    args.push("--import", join(ROOT, "tests/unit/offline-guard.ts"));
+    // A relative specifier avoids the Windows absolute-path trap in the ESM
+    // loader (`D:\...` is parsed as the `d:` URL scheme). The child runs with
+    // `cwd: ROOT`, so this resolves to the same file on every platform.
+    args.push("--import", "./tests/unit/offline-guard.ts");
   }
   args.push("--test");
   if (watch) args.push("--watch");
