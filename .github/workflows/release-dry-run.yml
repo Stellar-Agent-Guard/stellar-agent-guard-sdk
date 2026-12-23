@@ -74,6 +74,12 @@ jobs:
       - name: published-file-set assertion
         run: npm run test:pack -- release-dry-run/pack.json
 
+      # Exercise the lockfile-only commands from publish.yml on PRs as well.
+      - name: generate SBOMs (no publish)
+        run: |
+          npm sbom --sbom-format=cyclonedx --sbom-type=library --package-lock-only --omit=dev > release-dry-run/production.cdx.json
+          npm sbom --sbom-format=cyclonedx --sbom-type=library --package-lock-only --include=dev > release-dry-run/all-dependencies.cdx.json
+
       # The publish path itself, with no token: npm resolves the manifest,
       # applies the `files` whitelist, runs the lifecycle scripts and stops
       # before any registry request. `--ignore-scripts` is deliberately NOT used
