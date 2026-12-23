@@ -231,3 +231,191 @@ capability — the adapter is written structurally, so the SDK takes no dependen
 the `ai` package.
 
 See the [full runnable Vercel AI SDK example](../../examples/vercelai.ts) ([`examples/vercelai.ts`](../../examples/vercelai.ts)) for an end-to-end demonstration with both allowed and blocked tool invocations.
+
+## Timeout and abort parity
+
+Every adapter fails closed on a fired bound: an aborted signal or a timed-out
+RPC yields an `undetermined` verdict, which the adapter turns into its
+documented refusal (LangChain: error `ToolMessage`; ElizaOS: `false`; MCP:
+`isError: true`; Vercel AI: `PreFlightUndeterminedError`). No adapter can turn
+a bound into an `admissible` result.
+
+| Adapter | Aborted signal | Fired timeout | RPC calls issued when pre-aborted |
+|---|---|---|---|
+| LangChain | error `ToolMessage` | error `ToolMessage` | 0 |
+| ElizaOS | `false` | `false` | 0 |
+| MCP | `isError: true` result | `isError: true` result | 0 |
+| Vercel AI | throws `PreFlightUndeterminedError` | throws `PreFlightUndeterminedError` | 0 |
+
+The forwarding is pinned by `tests/unit/adapter-conformance.test.ts`. Tests use
+an injected clock (`FakeClock`) and a fake transport (a stubbed `rpc.Server`)
+so no network is required; see the [adapter author guide](../adapter-author-guide.md).
+
+## Migration from manual middleware
+
+Teams that wrapped the interceptor by hand in a framework middleware can move to
+the maintained adapters. The mapping, refusal shape and hook timing change; the
+fail-closed defaults and the "no network on mapping failure" guarantee do not.
+
+### LangChain
+
+Before (manual):
+
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
+const middleware = {
+  async wrapToolCall(request, handler) {
+    const call = toContractCall(request);
+    if (!call) return handler(request);
+    const decision = await interceptor.check(call);
+    if (!decision.allowed) {
+      return { content: String(decision.detail), name: "guard", tool_call_id: request.toolCall.id ?? "", status: "error" };
+    }
+    return handler(request);
+  },
+};
+```
+
+After (maintained adapter):
+
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
+const middleware = createLangChainGuardMiddleware({
+  interceptor,
+  toContractCall,
+  onBlocked: (info) => alert(info),
+});
+```
+
+### ElizaOS
+
+Before (manual):
+
+```ts no-check: fragment expects createGuardValidator from the surrounding example
+const validate = async (runtime, message, state) => {
+  const call = toContractCall(message, state);
+  if (!call) return true;
+  const decision = await interceptor.check(call);
+  return decision.allowed;
+};
+```
+
+After (maintained adapter):
+
+```ts no-check: fragment expects createGuardValidator from the surrounding example
+const validate = createGuardValidator({
+  interceptor,
+  toContractCall,
+  onBlocked: (info) => alert(info),
+});
+```
+
+### MCP
+
+Before (manual):
+
+```ts no-check: fragment expects guardMcpToolHandler from the surrounding example
+const guarded = async (args, extra) => {
+  const call = toContractCall({ name: toolName, arguments: args });
+  if (call) {
+    const decision = await interceptor.check(call);
+    if (!decision.allowed) {
+      return { content: [{ type: "text", text: decision.detail }], isError: true };
+    }
+  }
+  return handler(args, extra);
+};
+```
+
+After (maintained adapter):
+
+```ts no-check: fragment expects guardMcpToolHandler from the surrounding example
+const guarded = guardMcpToolHandler(toolName, handler, {
+  interceptor,
+  toContractCall,
+  onBlocked: (info) => alert(info),
+});
+```
+
+### Vercel AI
+
+Before (manual):
+
+```ts no-check: fragment expects wrapToolWithGuard from the surrounding example
+const wrapped = async (input, options) => {
+  const call = toContractCall({ toolName, input });
+  if (call) {
+    const decision = await interceptor.check(call);
+    if (!decision.allowed) throw new Error(decision.detail);
+  }
+  return execute(input, options);
+};
+```
+
+After (maintained adapter):
+
+```ts no-check: fragment expects createVercelAIGuard from the surrounding example
+const guard = createVercelAIGuard({ interceptor, toContractCall });
+const tool = guard(toolName, { execute });
+```
+
+### Behaviour changes
+
+- Error class: manual glue often threw a plain `Error`; the adapters throw or
+  return typed errors (`GuardBlockedError`, `GuardUndeterminedError`,
+  `AdapterMappingError`) whose class is stable for `instanceof` checks.
+- Blocked payload: the adapters freeze the `onBlocked` payload and, for
+  LangChain, return an error `ToolMessage` carrying the contract reason and
+  explanation. Manual glue may have returned a different shape.
+- Hook timing: `onDecision` fires after the check resolves but before the
+  handler runs; `onBlocked` fires after the halt is decided; `onMappingError`
+  fires only for mapper failures, immediately before the halt. Hooks are never
+  awaited and cannot resume a halted action.
+- Mapping failures fail closed as `undetermined` with `AdapterMappingError` as
+  the cause, instead of being swallowed or treated as "not fund-moving".
+
+### What must not change
+
+- Fail-closed defaults: `undetermined` never becomes a pass, in any adapter.
+- No network on mapping failure: a mapper that throws or returns a malformed
+  call halts before any RPC is issued.
+- `null` / empty batch still means "not fund-moving" and passes through
+  untouched, with no invented verdict.
+
+## Batch decisions: worked example
+
+A tool that performs several guarded calls can use `toContractCalls`. The
+summary hook `onBatchDecision` reports one record per action, while per-call
+verdicts remain authoritative.
+
+```ts no-check: fragment expects createLangChainGuardMiddleware from the surrounding example
+const middleware = createLangChainGuardMiddleware({
+  interceptor,
+  toContractCalls: (request) => [
+    { contract: TOKEN, fn: "transfer", args: [/* approve 10 */] },
+    { contract: TOKEN, fn: "transfer", args: [/* transfer 1000, blocked by cap */] },
+  ],
+  onDecision: (_request, verdict) => {
+    // fires twice, once per call, in order
+    console.log("per-call:", verdict.kind);
+  },
+  onBatchDecision: ({ adapter, kind, verdicts, calls }) => {
+    // fires once, after all calls are checked
+    const blocked = verdicts.filter((v) => !v.allowed).length;
+    console.log(`${adapter}: ${kind} (${calls.length} calls, ${blocked} blocked)`);
+  },
+});
+```
+
+For the batch above the per-call output is `admissible` then `blocked`, and the
+summary reports `blocked (2 calls, 1 blocked)`. The tool body never runs, because
+the batch is all-or-nothing: a single refusal refuses the whole action.
+
+The summary is **advisory**. Per-call decisions (and the first non-admissible
+verdict) are authoritative for the halt; `onBatchDecision` exists for
+telemetry and dashboards and cannot change the verdict. See the
+[batch pre-flight docs](./interceptor.md) for staging semantics.
+
+## Adapter author guide
+
+See [docs/adapter-author-guide.md](../adapter-author-guide.md) for how to write
+a new framework adapter, including the injected transport helper used to keep
+adapter tests offline.
