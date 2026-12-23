@@ -50,13 +50,10 @@ describe("adapters with an injected transport (no network)", () => {
       toContractCall: () => transferCall(),
     });
     let ran = false;
-    await middleware.wrapToolCall(
-      { toolCall: { name: "t", id: "1", args: {} } },
-      async () => {
-        ran = true;
-        return { content: "ok" };
-      },
-    );
+    await middleware.wrapToolCall({ toolCall: { name: "t", id: "1", args: {} } }, async () => {
+      ran = true;
+      return { content: "ok" };
+    });
     assert.equal(ran, true);
     assert.ok(calls.length > 0, "expected at least one RPC call");
   });
@@ -88,10 +85,14 @@ describe("adapters with an injected transport (no network)", () => {
       agent: Keypair.random(),
       source: Keypair.random(),
     });
-    const guarded = guardMcpToolHandler("t", async () => ({ content: [{ type: "text", text: "ok" }] }), {
-      interceptor,
-      toContractCall: () => transferCall(),
-    });
+    const guarded = guardMcpToolHandler(
+      "t",
+      async () => ({ content: [{ type: "text", text: "ok" }] }),
+      {
+        interceptor,
+        toContractCall: () => transferCall(),
+      },
+    );
     const result = await guarded({});
     assert.equal(result.content[0]!.text, "ok");
     assert.ok(calls.length > 0);
@@ -111,7 +112,10 @@ describe("adapters with an injected transport (no network)", () => {
       { interceptor, toContractCall: () => transferCall() },
       { toolName: "t", input: undefined },
     );
-    const out = await (tool.execute as (i: unknown, o: unknown) => Promise<unknown>)(null, undefined);
+    const out = await (tool.execute as (i: unknown, o: unknown) => Promise<unknown>)(
+      null,
+      undefined,
+    );
     assert.equal(out, "ok");
     assert.ok(calls.length > 0);
   });

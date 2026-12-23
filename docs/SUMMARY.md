@@ -16,6 +16,7 @@
   * [CostPreChecker](api/cost-checker.md)
   * [GuardTelemetryListener](api/telemetry-listener.md)
   * [Framework Adapters](api/framework-adapters.md)
+  * [Adapter Author Guide](adapter-author-guide.md)
   * [Invoke Pipeline](api/invoke-pipeline.md)
   * [Policy JSON](api/policy-json.md)
   * [Policy Schema Validation](api/policy-schema.md)
