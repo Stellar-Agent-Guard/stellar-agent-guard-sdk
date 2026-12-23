@@ -15,6 +15,8 @@ as the change — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Added
 
+- `examples/policy-rotation.ts` and a "Rotating a policy" section in `docs/admin-incident-runbook.md`: preview, diff, approve, submit, wait and verify a policy change, with a `--dry-run` switch that submits nothing (#710).
+- `docs/runtime-support.md`: which Node.js versions are tested and which are supported; `.nvmrc` now pins the tested major (#711).
 - `isRetryable(error)` and `isFailClosed(error)`: advisory, never-throwing predicates with an exhaustive registry of every exported error class. Retryable invoke classes (stale ledger, sequence collision, min fee) and rate limits are classified explicitly; fail-closed covers `GuardUndeterminedError` and wrapped transport failures, never policy blocks. The table in `docs/troubleshooting.md` documents every class and states that the predicates do not replace narrowing the outcome kind (#478).
 - `verifyGuardWasmStream(stream, { expected?, chunkSize? })`: verifies a downloaded guard artifact from an async iterable of bytes using a dependency-free incremental SHA-256 in `src/hash.ts`. SDK memory is bounded to a 64-byte block, a 64-word schedule and one yielded chunk; `verifyGuardWasm()` stays the buffered convenience wrapper. Both paths return the same `GuardWasmVerification`, including both hashes on mismatch (#476).
 - Seeded, offline fuzz coverage for `decodePolicy()` over hostile `ScVal` shapes: wrong types, malformed options, duplicate/unknown/unsorted fields, truncated and huge maps, huge vectors, numeric edges, malformed JS objects and `readPersistentEntry` missing entries. Every case is frozen, XDR-snapshotted and Proxy-budgeted, so decoding must stay typed, path-bearing, bounded and non-mutating (#475).
@@ -148,6 +150,8 @@ None.
 >    `npm view stellar-agent-guard-sdk versions time`. This changelog records what is
 >    **actually on the registry**: `0.1.0`, on the date above. No `0.1.1` entry is
 >    written until `0.1.1` is published.
+
+<!-- changelog-parity: no-entry 0.1.1: tagged as v0.1.1 but not on the npm registry; see fact 2 above. Remove this marker when the 0.1.1 section is written. -->
 
 [unreleased]: https://github.com/stellar-agent-guard/stellar-agent-guard-sdk/commits/main
 [0.1.0]: https://www.npmjs.com/package/stellar-agent-guard-sdk/v/0.1.0
