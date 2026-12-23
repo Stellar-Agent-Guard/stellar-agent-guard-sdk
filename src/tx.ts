@@ -1010,10 +1010,20 @@ function notifySubmitted(
   event: SubmissionAcceptedEvent,
 ): void {
   if (!hook) return;
+  const frozen = Object.freeze({ ...event });
+  let result: unknown;
   try {
-    hook(event);
+    result = hook(frozen);
   } catch {
     /* a broken consumer must not break the submission */
+    return;
+  }
+  if (
+    result !== null &&
+    (typeof result === "object" || typeof result === "function") &&
+    typeof (result as { then?: unknown }).then === "function"
+  ) {
+    void Promise.resolve(result as PromiseLike<unknown>).catch(() => undefined);
   }
 }
 

@@ -28,7 +28,9 @@ import {
   GUARD_REASON_CODES,
   GUARD_REASONS,
   GuardBlockedError,
+  MAX_REASON_LOG_LENGTH,
   explainReason,
+  formatReasonForLog,
   isGuardReason,
   reasonMessages,
   reasonMessagesEn,
@@ -603,5 +605,89 @@ describe("explainReason guidance quality (issue #54)", () => {
     assert.equal(explainReason("brand_new_reason"), "Unrecognised guard reason: brand_new_reason");
     assert.equal(explainReason(999), "Unrecognised guard reason: 999");
     assert.equal(explainReason(""), "Unrecognised guard reason: ");
+  });
+});
+
+describe("invalid and untrusted reason strings (#740)", () => {
+  it("handles an empty reason safely without undefined in output", () => {
+    assert.equal(isGuardReason(""), false);
+    assert.equal(reasonName(""), "");
+
+    const explanation = explainReason("");
+    assert.equal(explanation, "Unrecognised guard reason: ");
+    assert.equal(explanation.includes("undefined"), false);
+
+    const err = new GuardBlockedError({ reason: "", stage: "preflight" });
+    assert.equal(err.reason, "");
+    assert.equal(err.code, undefined);
+    assert.equal(err.explanation, "Unrecognised guard reason: ");
+    assert.equal(err.message.includes("undefined"), false);
+  });
+
+  it("handles unknown and Object.prototype-named reasons without undefined", () => {
+    for (const raw of ["not_a_known_reason", "toString", "constructor", "__proto__", "valueOf"]) {
+      assert.equal(isGuardReason(raw), false);
+      assert.equal(reasonName(raw), raw);
+
+      const explanation = explainReason(raw);
+      assert.equal(explanation, `Unrecognised guard reason: ${raw}`);
+      assert.equal(explanation.includes("undefined"), false);
+
+      const err = new GuardBlockedError({ reason: raw, stage: "preflight" });
+      assert.equal(err.reason, raw);
+      assert.equal(err.code, undefined);
+      assert.equal(err.message.includes("undefined"), false);
+    }
+  });
+
+  it("escapes control characters in formatted text to prevent log injection", () => {
+    const hasControlChars = (text: string): boolean =>
+      [...text].some((ch) => {
+        const code = ch.codePointAt(0)!;
+        return code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+      });
+
+    const raw = "evil\nFAKE_LOG: allowed\r\n\t\x1b[31mred\x00\x7f";
+    const escaped = formatReasonForLog(raw);
+
+    assert.equal(hasControlChars(escaped), false);
+    assert.ok(escaped.includes("\\n"));
+    assert.ok(escaped.includes("\\r"));
+    assert.ok(escaped.includes("\\t"));
+    assert.ok(escaped.includes("\\x1b"));
+    assert.ok(escaped.includes("\\x00"));
+    assert.ok(escaped.includes("\\x7f"));
+
+    const explanation = explainReason(raw);
+    assert.equal(hasControlChars(explanation), false);
+    assert.ok(explanation.startsWith("Unrecognised guard reason: "));
+
+    const err = new GuardBlockedError({ reason: raw, stage: "preflight" });
+    assert.equal(hasControlChars(err.message), false);
+    assert.equal(hasControlChars(err.explanation), false);
+    // Original programmatic value remains untouched.
+    assert.equal(err.reason, raw);
+    assert.equal(reasonName(raw), raw);
+  });
+
+  it("truncates overlong reasons to MAX_REASON_LOG_LENGTH while preserving the original value", () => {
+    const raw = "a".repeat(MAX_REASON_LOG_LENGTH + 200);
+    const formatted = formatReasonForLog(raw);
+
+    assert.equal(formatted.length, MAX_REASON_LOG_LENGTH);
+    assert.ok(formatted.endsWith("..."));
+
+    const explanation = explainReason(raw);
+    assert.equal(explanation, `Unrecognised guard reason: ${formatted}`);
+    assert.ok(explanation.length <= "Unrecognised guard reason: ".length + MAX_REASON_LOG_LENGTH);
+
+    const err = new GuardBlockedError({ reason: raw, stage: "preflight" });
+    assert.equal(err.explanation, explanation);
+    assert.equal(err.message.includes(raw), false);
+    assert.ok(err.message.includes(formatted));
+    // Programmatic access keeps the full original string.
+    assert.equal(err.reason, raw);
+    assert.equal(err.reason.length, MAX_REASON_LOG_LENGTH + 200);
+    assert.equal(reasonName(raw), raw);
   });
 });

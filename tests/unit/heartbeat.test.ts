@@ -1645,3 +1645,127 @@ describe("startHeartbeat stateStore (issue #462)", () => {
     assert.equal(store.load(), null);
   });
 });
+
+/**
+ * Stop idempotency and concurrency (issue #682).
+ *
+ * `stop()` returns a documented result and is safe to call twice, concurrently,
+ * or after a beat failed fatally. No call may send an extra beat, throw an
+ * unexpected error, or leave an unhandled rejection.
+ */
+describe("startHeartbeat stop idempotency and concurrency (issue #682)", () => {
+  it("double stop returns the same completed result and sends no extra beat", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        submit: async () => {
+          submissions += 1;
+        },
+      }),
+    );
+
+    await clock.tick();
+    assert.equal(submissions, 1);
+
+    const first = await handle.stop();
+    const second = await handle.stop();
+    assert.deepEqual(first, { reason: "completed", settled: true });
+    assert.deepEqual(second, first);
+    assert.equal(handle.stopped, true);
+    assert.equal(submissions, 1, "no beat is sent after stop()");
+
+    await clock.tick();
+    assert.equal(submissions, 1);
+  });
+
+  it("concurrent stops during an in-flight beat all resolve and send at most one final beat", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        submit: (_beat, context) => {
+          submissions += 1;
+          return new Promise((resolve) => {
+            context.signal.addEventListener("abort", () => resolve({}), { once: true });
+          });
+        },
+      }),
+    );
+
+    await clock.tick();
+    assert.equal(submissions, 1, "the beat is in flight");
+
+    const stops = [handle.stop(), handle.stop(), handle.stop()];
+    assert.equal(stops[0], stops[1], "concurrent stops share one operation");
+    const results = await Promise.all(stops);
+    for (const result of results) {
+      assert.equal(result.reason, "completed");
+      assert.equal(result.settled, true);
+    }
+    assert.deepEqual(results[1], results[0]);
+    assert.equal(submissions, 1, "concurrent stops send at most one final beat");
+    assert.equal(handle.stopped, true);
+  });
+
+  it("stop after a fatal beat error still resolves, and a second stop does too", async () => {
+    const clock = fakeClock();
+    let submissions = 0;
+    const errors: unknown[] = [];
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        onError: (error) => errors.push(error),
+        submit: async () => {
+          submissions += 1;
+          throw new Error("fatal submission error");
+        },
+      }),
+    );
+
+    await clock.tick();
+    assert.equal(submissions, 1);
+    assert.equal(errors.length, 1, "the failure went to onError, not stop()");
+
+    const first = await handle.stop();
+    const second = await handle.stop();
+    assert.deepEqual(first, { reason: "completed", settled: true });
+    assert.deepEqual(second, first);
+    assert.equal(scheduleLength(), 0);
+    assert.equal(submissions, 1);
+
+    function scheduleLength(): number {
+      return clock.pending;
+    }
+  });
+
+  it("stop resolves on a handle that already gave up through its abort signal", async () => {
+    const clock = fakeClock();
+    const controller = new AbortController();
+    controller.abort();
+    let submissions = 0;
+
+    const handle = await startHeartbeat(
+      baseOptions({
+        now: clock.now,
+        wait: clock.wait,
+        signal: controller.signal,
+        submit: async () => {
+          submissions += 1;
+        },
+      }),
+    );
+
+    assert.equal(handle.stopped, true);
+    const first = await handle.stop();
+    const second = await handle.stop();
+    assert.deepEqual(first, { reason: "completed", settled: true });
+    assert.deepEqual(second, first);
+    assert.equal(submissions, 0);
+  });
+});

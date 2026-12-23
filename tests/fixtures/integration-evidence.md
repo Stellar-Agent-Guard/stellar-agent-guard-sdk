@@ -526,3 +526,47 @@ node scripts/check-enforcement-evidence.ts --check-structure
 
 The offline checks above passed; they do not substitute for the live-testnet
 scenarios.
+
+
+## Addendum — 2026-12-21 (PR: observer hook payload immutability and rejection isolation; issue #736)
+
+This PR touches `src/invoke.ts` and `src/tx.ts` (in addition to `src/adapters/shared.ts`
+and unit tests):
+
+- `src/invoke.ts`: `emitStep`, `emitRetry`, `emitQueue`, dry-run `onStep`, and
+  `invoke()`'s `onSubmitted` wrapper now pass shallowly frozen copies of their
+  event payloads to consumer hooks and isolate rejected promises returned by
+  async hooks alongside synchronous throws.
+- `src/tx.ts`: `notifySubmitted` now passes a frozen copy of
+  `SubmissionAcceptedEvent` to `onSubmitted` and isolates rejected returned
+  promises so mutating `event.hash` or returning a rejected promise cannot alter
+  polling or the returned `SubmissionResult`.
+- No policy encoding, authorization signing, enforced simulation, or guard
+  admit/block decision logic was modified; the recorded Phase-2 scenarios above
+  remain the contract-side proof for those decisions.
+
+**The live suite was not run for this change.** No funded `.env.phase2`
+credentials were available in this contributor checkout, so
+`npm run test:integration` was not executed and no fresh live enforcement result
+is claimed. A maintainer with `.env.phase2` should run the live suite against
+this branch before merge if desired.
+
+### What did run locally
+
+```text
+npm run typecheck
+npm run check:strict-ratchet
+npm run test:types
+npm run check:docs
+npm run lint
+npm run format:check
+npm test
+npm run test:coverage:floor
+npm run build
+npm run test:browser
+npm run check:doc-links
+node scripts/check-enforcement-evidence.ts --check-structure
+```
+
+The offline checks above passed; they do not substitute for the live-testnet
+scenarios.

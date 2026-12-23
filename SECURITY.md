@@ -19,7 +19,9 @@ Enforcement in Stellar Agent Guard operates across two distinct architectural la
      network fees.
    - For an architectural map of data boundaries and entry points, see the
      [`attack-surface inventory`](docs/attack-surface.md). For asset-level threats and residual
-     risks, see the [`threat model`](docs/threat-model.md).
+     risks, see the [`threat model`](docs/threat-model.md). Contributors modifying the
+     enforcement path must also complete the
+     [`module-level security review checklist`](CONTRIBUTING.md#module-level-security-review-checklist).
 
 2. **Contracts Layer (`stellar-agent-guard-contracts`) — On-Chain Backstop**:
    - The Soroban smart contract is the **authoritative on-chain backstop**.
