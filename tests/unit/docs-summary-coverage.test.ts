@@ -25,7 +25,7 @@ function allMarkdown(dir: string): string[] {
 }
 
 function navigationTargets(markdown: string): string[] {
-  return [...markdown.matchAll(/^\\s*[-*]\\s+\\[[^\\]]+\\]\\(([^)]+)\\)/gm)]
+  return [...markdown.matchAll(/^\s*[-*]\s+\[[^\]]+\]\(([^)]+)\)/gm)]
     .map((match) => decodeURIComponent((match[1] ?? "").split("#")[0] ?? ""))
     .filter((path) => path.endsWith(".md"));
 }
@@ -40,28 +40,17 @@ describe("GitBook SUMMARY.md coverage (#702)", () => {
       .filter((file) => !excluded.has(relative(docs, file).split(sep).join("/")))
       .filter((file) => !listed.has(file))
       .map((file) => relative(root, file).split(sep).join("/"));
-    assert.deepEqual(
-      missing,
-      [],
-      "Missing docs/SUMMARY.md navigation entries: " + missing.join(", "),
-    );
+    assert.deepEqual(missing, [], "Missing docs/SUMMARY.md navigation entries: " + missing.join(", "));
   });
 
   it("does not link to missing Markdown pages", () => {
     const targets = navigationTargets(readFileSync(summaryPath, "utf8"));
     const missing = targets.filter((target) => !existsSync(resolve(docs, target)));
-    assert.deepEqual(
-      missing,
-      [],
-      "Broken docs/SUMMARY.md entries: " + missing.join(", "),
-    );
+    assert.deepEqual(missing, [], "Broken docs/SUMMARY.md entries: " + missing.join(", "));
   });
 
   it("keeps documented exclusions small and valid", () => {
-    assert.ok(
-      excluded.size <= 5,
-      "Review navigation exclusions; more than five is too many",
-    );
+    assert.ok(excluded.size <= 5, "Review navigation exclusions; more than five is too many");
     for (const [path, reason] of excluded) {
       assert.ok(reason.trim().length > 10, "Exclusion requires a reason: " + path);
       assert.ok(existsSync(join(docs, path)), "Stale exclusion: " + path);
