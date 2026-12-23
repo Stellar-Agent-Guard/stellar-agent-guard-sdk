@@ -20,18 +20,21 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
-import { xdr } from "@stellar/stellar-sdk";
+import { xdr, StrKey } from "@stellar/stellar-sdk";
 import {
   decodePolicy,
   policyToScVal,
   unsafeAccountAddress,
   unsafeContractAddress,
+  validateGuardPolicy,
   type AccountAddress,
   type ContractAddress,
   type PolicyConfig,
   type ProtocolRule,
   type RecipientWindowCap,
 } from "../../src/policy.ts";
+import { policyHash, policyToJson } from "../../src/policy-json.ts";
+import { mulberry32, randomUint } from "./seeded-random.ts";
 
 /** One policy as the contracts repo publishes it; integers are decimal strings. */
 interface VectorPolicyJson {
@@ -205,6 +208,285 @@ describe("policyToScVal encode parity (contracts vectors, issue #260)", () => {
         vector.expected_scval_xdr_hex,
         phase1Hex,
         "the shared parity fixture must not be replaced by the on-chain Phase-1 capture",
+      );
+    }
+  });
+});
+
+describe("policy encoding injectivity property tests (issue #726)", () => {
+  const SEED = 0x51a7_0726;
+  const POLICY_COUNT = 200;
+
+  function deterministicBytes(rand: () => number): Buffer {
+    const buf = Buffer.alloc(32);
+    for (let i = 0; i < 32; i++) {
+      buf[i] = Math.floor(rand() * 256);
+    }
+    return buf;
+  }
+
+  function makeContractPool(rand: () => number, count: number): ContractAddress[] {
+    const pool = new Set<string>();
+    while (pool.size < count) {
+      pool.add(StrKey.encodeContract(deterministicBytes(rand)));
+    }
+    return [...pool].map((addr) => unsafeContractAddress(addr));
+  }
+
+  function makeAccountPool(rand: () => number, count: number): AccountAddress[] {
+    const pool = new Set<string>();
+    while (pool.size < count) {
+      pool.add(StrKey.encodeEd25519PublicKey(deterministicBytes(rand)));
+    }
+    return [...pool].map((addr) => unsafeAccountAddress(addr));
+  }
+
+  function pickSubset<T>(rand: () => number, items: readonly T[], min: number, max: number): T[] {
+    const copy = [...items];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = copy[i]!;
+      copy[i] = copy[j]!;
+      copy[j] = tmp;
+    }
+    const count = min + Math.floor(rand() * (max - min + 1));
+    return copy.slice(0, Math.min(count, copy.length));
+  }
+
+  function generateValidPolicy(
+    rand: () => number,
+    contracts: readonly ContractAddress[],
+    accounts: readonly AccountAddress[],
+  ): PolicyConfig {
+    const per_tx_cap = randomUint(rand, 64);
+    const window_cap = randomUint(rand, 64);
+    const rawWindowSecs = randomUint(rand, 32);
+
+    const assets = pickSubset(rand, contracts.slice(0, 6), 1, 3);
+    const protocolContracts = pickSubset(rand, contracts.slice(6), 0, 3);
+    const fnPool = ["swap", "deposit", "withdraw", "claim", "stake", "unstake"];
+    const protocols: ProtocolRule[] = protocolContracts.map((contract) => {
+      const allowAllFns = rand() < 0.3;
+      const rule: ProtocolRule = {
+        contract,
+        fns: allowAllFns ? null : pickSubset(rand, fnPool, 1, 3),
+      };
+      if (rand() < 0.5) {
+        rule.paused = rand() < 0.5;
+      }
+      return rule;
+    });
+
+    const allow_any_recipient = rand() < 0.35;
+    const recipients = pickSubset(rand, accounts.slice(0, 8), allow_any_recipient ? 0 : 1, 4);
+    const recipientSet = new Set<string>(recipients);
+    const nonRecipients = accounts.filter((a) => !recipientSet.has(a));
+    const blockedCandidates = pickSubset(rand, nonRecipients, 0, 3);
+    const capCandidates = pickSubset(rand, accounts, 0, 3);
+
+    const recipient_window_caps: RecipientWindowCap[] | undefined =
+      rand() < 0.25
+        ? undefined
+        : capCandidates.map((recipient) => ({
+            recipient,
+            cap: randomUint(rand, 48),
+          }));
+
+    const hasPositiveCap =
+      window_cap > 0n || (recipient_window_caps?.some((entry) => entry.cap > 0n) ?? false);
+    const window_secs = hasPositiveCap && rawWindowSecs === 0n ? 1n : rawWindowSecs;
+
+    const active_from = randomUint(rand, 32);
+    const active_until = rand() < 0.3 ? 0n : active_from + randomUint(rand, 24);
+
+    const policy: PolicyConfig = {
+      per_tx_cap,
+      window_secs,
+      window_cap,
+      assets,
+      protocols,
+      recipients,
+      allow_any_recipient,
+      active_from,
+      active_until,
+      paused: rand() < 0.5,
+      dms_grace_secs: randomUint(rand, 32),
+    };
+
+    if (rand() >= 0.25) {
+      policy.blocked_recipients = blockedCandidates;
+    }
+    if (recipient_window_caps !== undefined) {
+      policy.recipient_window_caps = recipient_window_caps;
+    }
+    if (rand() >= 0.25) {
+      policy.protocol_calls_per_window = Math.floor(rand() * 1_000_000);
+    }
+
+    return policy;
+  }
+
+  /** Canonical semantic identity so omitted-vs-default fields are not treated as distinct. */
+  function semanticKey(policy: PolicyConfig): string {
+    const normalized = {
+      per_tx_cap: policy.per_tx_cap.toString(),
+      window_secs: policy.window_secs.toString(),
+      window_cap: policy.window_cap.toString(),
+      assets: [...policy.assets],
+      protocols: policy.protocols.map((r) => ({
+        contract: r.contract,
+        fns: r.fns === null ? null : [...r.fns],
+        paused: r.paused ?? false,
+      })),
+      recipients: [...policy.recipients],
+      recipient_window_caps: (policy.recipient_window_caps ?? []).map((c) => ({
+        recipient: c.recipient,
+        cap: c.cap.toString(),
+      })),
+      blocked_recipients: [...(policy.blocked_recipients ?? [])],
+      allow_any_recipient: policy.allow_any_recipient,
+      active_from: policy.active_from.toString(),
+      active_until: policy.active_until.toString(),
+      paused: policy.paused,
+      dms_grace_secs: policy.dms_grace_secs.toString(),
+      protocol_calls_per_window: policy.protocol_calls_per_window ?? 0,
+    };
+    return JSON.stringify(normalized);
+  }
+
+  function formatPolicy(policy: PolicyConfig): string {
+    return JSON.stringify(
+      policy,
+      (_key, value) => (typeof value === "bigint" ? value.toString() : value),
+      2,
+    );
+  }
+
+  function shuffleObjectKeys<T extends Record<string, unknown>>(obj: T, rand: () => number): T {
+    const entries = Object.entries(obj);
+    for (let i = entries.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = entries[i]!;
+      entries[i] = entries[j]!;
+      entries[j] = tmp;
+    }
+    return Object.fromEntries(entries) as T;
+  }
+
+  function shufflePolicyKeys(policy: PolicyConfig, rand: () => number): PolicyConfig {
+    const cloned: PolicyConfig = {
+      ...policy,
+      assets: [...policy.assets],
+      protocols: policy.protocols.map(
+        (rule) =>
+          shuffleObjectKeys(
+            {
+              ...rule,
+              fns: rule.fns === null ? null : [...rule.fns],
+            } as unknown as Record<string, unknown>,
+            rand,
+          ) as unknown as ProtocolRule,
+      ),
+      recipients: [...policy.recipients],
+      ...(policy.recipient_window_caps !== undefined
+        ? {
+            recipient_window_caps: policy.recipient_window_caps.map(
+              (cap) =>
+                shuffleObjectKeys(
+                  { ...cap } as unknown as Record<string, unknown>,
+                  rand,
+                ) as unknown as RecipientWindowCap,
+            ),
+          }
+        : {}),
+      ...(policy.blocked_recipients !== undefined
+        ? { blocked_recipients: [...policy.blocked_recipients] }
+        : {}),
+    };
+    return shuffleObjectKeys(
+      cloned as unknown as Record<string, unknown>,
+      rand,
+    ) as unknown as PolicyConfig;
+  }
+
+  it("produces distinct canonical ScVal XDR and JSON bytes for distinct valid policies", () => {
+    const rand = mulberry32(SEED);
+    const contracts = makeContractPool(rand, 12);
+    const accounts = makeAccountPool(rand, 14);
+
+    const seenSemantics = new Set<string>();
+    const seenScVal = new Map<string, { index: number; policy: PolicyConfig }>();
+    const seenJson = new Map<string, { index: number; policy: PolicyConfig }>();
+
+    let generated = 0;
+    while (generated < POLICY_COUNT) {
+      const policy = generateValidPolicy(rand, contracts, accounts);
+      const failures = validateGuardPolicy(policy);
+      assert.deepEqual(
+        failures,
+        [],
+        `generator produced invalid policy (seed=${SEED}): ${JSON.stringify(failures)}`,
+      );
+
+      const semKey = semanticKey(policy);
+      if (seenSemantics.has(semKey)) {
+        continue;
+      }
+      seenSemantics.add(semKey);
+
+      const scvalHex = policyToScVal(policy).toXDR("hex");
+      const existingScVal = seenScVal.get(scvalHex);
+      if (existingScVal) {
+        assert.fail(
+          `ScVal encoding collision at seed=${SEED} between policy #${existingScVal.index} and #${generated}:\n` +
+            `Policy A:\n${formatPolicy(existingScVal.policy)}\n` +
+            `Policy B:\n${formatPolicy(policy)}`,
+        );
+      }
+      seenScVal.set(scvalHex, { index: generated, policy });
+
+      const jsonBytes = JSON.stringify(policyToJson(policy));
+      const existingJson = seenJson.get(jsonBytes);
+      if (existingJson) {
+        assert.fail(
+          `Canonical JSON encoding collision at seed=${SEED} between policy #${existingJson.index} and #${generated}:\n` +
+            `Policy A:\n${formatPolicy(existingJson.policy)}\n` +
+            `Policy B:\n${formatPolicy(policy)}`,
+        );
+      }
+      seenJson.set(jsonBytes, { index: generated, policy });
+
+      generated++;
+    }
+
+    assert.equal(seenScVal.size, POLICY_COUNT);
+    assert.equal(seenJson.size, POLICY_COUNT);
+  });
+
+  it("encodes semantically equal policies with different key insertion order identically", () => {
+    const rand = mulberry32(SEED ^ 0x9e37_79b9);
+    const contracts = makeContractPool(rand, 12);
+    const accounts = makeAccountPool(rand, 14);
+
+    for (let i = 0; i < 50; i++) {
+      const policy = generateValidPolicy(rand, contracts, accounts);
+      assert.deepEqual(validateGuardPolicy(policy), []);
+
+      const shuffled = shufflePolicyKeys(policy, rand);
+      assert.equal(
+        policyToScVal(shuffled).toXDR("hex"),
+        policyToScVal(policy).toXDR("hex"),
+        `ScVal encoding differed for key-shuffled policy #${i} (seed=${SEED})`,
+      );
+      assert.equal(
+        JSON.stringify(policyToJson(shuffled)),
+        JSON.stringify(policyToJson(policy)),
+        `JSON encoding differed for key-shuffled policy #${i} (seed=${SEED})`,
+      );
+      assert.equal(
+        policyHash(shuffled),
+        policyHash(policy),
+        `policyHash differed for key-shuffled policy #${i} (seed=${SEED})`,
       );
     }
   });
