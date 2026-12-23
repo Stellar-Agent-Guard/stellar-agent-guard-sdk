@@ -203,6 +203,9 @@ jobs:
       - name: evidence structure check
         run: node scripts/check-enforcement-evidence.ts --check-structure
 
+      - name: threat model evidence coverage
+        run: node scripts/check-threat-traceability.ts
+
       # A PR that changes the enforcement path must ship fresh live-testnet
       # evidence in the same PR. This checks the file list only: no network, no
       # secret, so it cannot go green on a missing credential.
