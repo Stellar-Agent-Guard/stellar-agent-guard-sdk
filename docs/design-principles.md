@@ -59,7 +59,9 @@ cannot tell a refusal from an unreadable RPC. Also rejected: caching an
 
 No default-allow path is ever added without a maintainer decision recorded on the
 pull request with the `tier:maintainer-decision` label, stating the threat this
-reopens and why the alternative is worse.
+reopens and why the alternative is worse. Every fail-closed path and documented
+exception (with its verifying unit tests) is inventoried in
+[ADR: Fail-Closed Defaults](adr-fail-closed.md).
 
 ---
 
@@ -252,6 +254,12 @@ debugging seam already exists as the dry-run trace and the `onStep` hook.
 ---
 
 ## Cross-links
+
+### Fail-closed decision record
+
+Every SDK path that chooses refusal over action — and every documented
+exception, such as bounded non-policy retries and the opt-in pre-flight cache —
+is catalogued with test links in [ADR: Fail-Closed Defaults](adr-fail-closed.md).
 
 ### Threat model
 

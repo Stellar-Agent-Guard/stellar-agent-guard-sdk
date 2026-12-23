@@ -2605,3 +2605,240 @@ describe("invoke() maxFeeStroops: fail closed before broadcast", () => {
     assert.equal(outcome.kind, "allowed");
   });
 });
+
+describe("observer hook isolation and payload immutability (issue #736)", () => {
+  const HASH = "a".repeat(64);
+
+  /** Deterministic canonical byte representation for comparing invoke outcomes. */
+  function serializeOutcome(value: unknown): string {
+    return JSON.stringify(value, (_key, entry: unknown) => {
+      if (typeof entry === "bigint") return `${entry}n`;
+      if (entry instanceof Error) {
+        return {
+          name: entry.name,
+          message: entry.message,
+          ...(Object.fromEntries(Object.entries(entry)) as Record<string, unknown>),
+        };
+      }
+      return entry;
+    });
+  }
+
+  function makeRetryServer() {
+    let calls = 0;
+    return createMockServer({
+      send: () => ({ status: "PENDING", hash: HASH }),
+      getTransaction: () => {
+        calls += 1;
+        return calls === 1
+          ? staleRejection()
+          : { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 42 };
+      },
+    });
+  }
+
+  function runInvokeWithHooks(overrides: Partial<InvokeParams> = {}) {
+    const clock = new FakeClock(1_700_000_000_000);
+    const server = makeRetryServer();
+    return invoke(
+      makeParams(server, {
+        clock,
+        pollAttempts: 1,
+        pollIntervalMs: 0,
+        retry: {
+          maxAttempts: 3,
+          baseDelayMs: 100,
+          random: () => 0.5,
+          sleep: async (ms) => {
+            clock.advance(ms);
+          },
+        },
+        ...overrides,
+      }),
+    );
+  }
+
+  it("freezes payloads and keeps returned outcome byte-identical when hooks mutate them", async () => {
+    const baseline = await runInvokeWithHooks();
+    assert.equal(baseline.kind, "allowed");
+    const baselineBytes = serializeOutcome(baseline);
+
+    const frozenFlags: Record<string, boolean[]> = {
+      onStep: [],
+      onRetry: [],
+      onQueue: [],
+      onSubmitted: [],
+    };
+    const loggedSteps: Array<{ step?: unknown; status?: unknown }> = [];
+    const observedQueueKinds: string[] = [];
+
+    const mutated = await runInvokeWithHooks({
+      logger: {
+        debug: (_msg, meta) => {
+          if (meta && "step" in meta) {
+            loggedSteps.push({ step: meta["step"], status: meta["status"] });
+          }
+        },
+        info: () => undefined,
+        warn: () => undefined,
+        error: () => undefined,
+      },
+      onStep: (event) => {
+        frozenFlags.onStep!.push(Object.isFrozen(event));
+        const mutable = event as unknown as Record<string, unknown>;
+        mutable["name"] = "forged";
+        mutable["status"] = "fail";
+        mutable["durationMs"] = -999;
+        mutable["attempt"] = 99;
+      },
+      onRetry: (event) => {
+        frozenFlags.onRetry!.push(Object.isFrozen(event));
+        const mutable = event as unknown as Record<string, unknown>;
+        mutable["attempt"] = 99;
+        mutable["failure"] = "min_fee";
+        mutable["cause"] = "undetermined";
+        mutable["delayMs"] = 999_999;
+        mutable["nextAttempt"] = 100;
+        mutable["stage"] = "probe";
+      },
+      onQueue: (event) => {
+        frozenFlags.onQueue!.push(Object.isFrozen(event));
+        observedQueueKinds.push(event.kind);
+        const mutable = event as unknown as Record<string, unknown>;
+        mutable["kind"] = "forged";
+        mutable["source"] = "forged";
+        mutable["depth"] = 999;
+        mutable["waitedMs"] = -1;
+        mutable["acquired"] = !event.acquired;
+      },
+      onSubmitted: (event) => {
+        frozenFlags.onSubmitted!.push(Object.isFrozen(event));
+        const mutable = event as unknown as Record<string, unknown>;
+        mutable["hash"] = null;
+        mutable["status"] = "ERROR";
+      },
+    });
+
+    assert.equal(serializeOutcome(mutated), baselineBytes);
+    assert.ok(frozenFlags.onStep!.length > 0 && frozenFlags.onStep!.every(Boolean));
+    assert.ok(frozenFlags.onRetry!.length > 0 && frozenFlags.onRetry!.every(Boolean));
+    assert.ok(frozenFlags.onQueue!.length > 0 && frozenFlags.onQueue!.every(Boolean));
+    assert.ok(frozenFlags.onSubmitted!.length > 0 && frozenFlags.onSubmitted!.every(Boolean));
+    assert.deepEqual(observedQueueKinds, ["waiting", "acquired"]);
+    assert.ok(loggedSteps.length > 0);
+    assert.equal(
+      loggedSteps.some((entry) => entry.step === "forged"),
+      false,
+      "mutating onStep payload must not corrupt logger metadata",
+    );
+  });
+
+  it("isolates synchronously throwing and async-rejecting hooks across all invoke hooks", async () => {
+    const baseline = await runInvokeWithHooks();
+    const baselineBytes = serializeOutcome(baseline);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const syncThrowing = await runInvokeWithHooks({
+        onStep: () => {
+          throw new Error("sync onStep boom");
+        },
+        onRetry: () => {
+          throw new Error("sync onRetry boom");
+        },
+        onQueue: () => {
+          throw new Error("sync onQueue boom");
+        },
+        onSubmitted: () => {
+          throw new Error("sync onSubmitted boom");
+        },
+      });
+      assert.equal(serializeOutcome(syncThrowing), baselineBytes);
+
+      const asyncRejecting = await runInvokeWithHooks({
+        onStep: (() => Promise.reject(new Error("async onStep boom"))) as unknown as (
+          step: InvokeStepEvent,
+        ) => void,
+        onRetry: (() => Promise.reject(new Error("async onRetry boom"))) as unknown as NonNullable<
+          InvokeParams["onRetry"]
+        >,
+        onQueue: (() => Promise.reject(new Error("async onQueue boom"))) as unknown as (
+          event: InvokeQueueEvent,
+        ) => void,
+        onSubmitted: (() => Promise.reject(new Error("async onSubmitted boom"))) as unknown as (
+          event: SubmissionAcceptedEvent,
+        ) => void,
+      });
+      assert.equal(serializeOutcome(asyncRejecting), baselineBytes);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    assert.deepEqual(unhandled, [], "rejected observer hooks must not escape as unhandled");
+  });
+
+  it("isolates mutating, throwing, and rejecting onStep hooks on dryRun outcomes", async () => {
+    const normalizeDryRun = (outcome: Awaited<ReturnType<typeof invoke>>) => {
+      assert.equal(outcome.kind, "dry_run");
+      return JSON.stringify(
+        {
+          ...outcome,
+          steps: outcome.steps.map(({ name, ok }) => ({ name, ok })),
+        },
+        (_k, v: unknown) => (typeof v === "bigint" ? `${v}n` : v),
+      );
+    };
+
+    const baseline = await invoke(makeParams(createMockServer(), { dryRun: true }));
+    const baselineBytes = normalizeDryRun(baseline);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let sawFrozen = false;
+      const mutated = await invoke(
+        makeParams(createMockServer(), {
+          dryRun: true,
+          onStep: (event) => {
+            sawFrozen = Object.isFrozen(event);
+            (event as unknown as Record<string, unknown>)["name"] = "forged";
+            (event as unknown as Record<string, unknown>)["status"] = "fail";
+          },
+        }),
+      );
+      assert.equal(sawFrozen, true);
+      assert.equal(normalizeDryRun(mutated), baselineBytes);
+
+      const throwing = await invoke(
+        makeParams(createMockServer(), {
+          dryRun: true,
+          onStep: () => {
+            throw new Error("dryRun sync boom");
+          },
+        }),
+      );
+      assert.equal(normalizeDryRun(throwing), baselineBytes);
+
+      const rejecting = await invoke(
+        makeParams(createMockServer(), {
+          dryRun: true,
+          onStep: (() => Promise.reject(new Error("dryRun async boom"))) as unknown as (
+            step: InvokeStepEvent,
+          ) => void,
+        }),
+      );
+      assert.equal(normalizeDryRun(rejecting), baselineBytes);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    assert.deepEqual(unhandled, []);
+  });
+});

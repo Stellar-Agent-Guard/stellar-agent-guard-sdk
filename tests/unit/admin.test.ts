@@ -785,3 +785,418 @@ describe("previewSetPolicy (issue #465)", () => {
     assert.deepEqual(preview.diff, []);
   });
 });
+
+/**
+ * Forgery and brand-scope tests for `isAdminOpOutcome()` (issue #735).
+ *
+ * Documented scope: the `AdminOpOutcome` unique-symbol brand is a TypeScript
+ * compile-time aid and `isAdminOpOutcome()` is an accidental-misuse guard
+ * backed by a module-private `WeakMap` identity check — **not** a security
+ * boundary against hostile in-process code (which already shares the runtime
+ * and can hold a genuine outcome reference or submit transactions directly).
+ *
+ * Pinning forged plain objects, prototype/subclass derivatives, and `Proxy`
+ * wrappers ensures that any change to the brand mechanism (for example,
+ * replacing the WeakMap identity check with structural duck-typing, symbol
+ * inspection, or prototype lookup) fails immediately here.
+ */
+describe("isAdminOpOutcome() forgery and brand-scope guarantees (issue #735)", () => {
+  const adminKp = Keypair.random();
+
+  async function realAdminOutcome(): Promise<AdminOpOutcome> {
+    const outcome = await submitFreeze({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    return outcome;
+  }
+
+  it("accepts only the genuine branded SDK outcome and rejects forged plain objects with identical fields", async () => {
+    const genuine = await realAdminOutcome();
+    assert.equal(isAdminOpOutcome(genuine), true);
+
+    const shallowCopy = { ...genuine };
+    assert.deepEqual(shallowCopy, genuine);
+    assert.equal(
+      isAdminOpOutcome(shallowCopy),
+      false,
+      "a plain object copying every own field must not pass without the module-private brand",
+    );
+
+    const forgedWithSymbols = Object.assign(
+      {},
+      genuine,
+      {
+        [Symbol("adminOpBrand")]: {
+          op: "freeze",
+          guard: GUARD,
+          transactionHash: "admin_tx_hash_123",
+        },
+      },
+      {
+        [Symbol.for("adminOpBrand")]: {
+          op: "freeze",
+          guard: GUARD,
+          transactionHash: "admin_tx_hash_123",
+        },
+      },
+    );
+    assert.equal(
+      isAdminOpOutcome(forgedWithSymbols),
+      false,
+      "user-created or global symbols must not spoof the brand",
+    );
+
+    const nullProtoForge = Object.assign(Object.create(null) as Record<string, unknown>, genuine);
+    assert.equal(isAdminOpOutcome(nullProtoForge), false);
+
+    const server = createMockServer(adminKp.publicKey()) as never;
+    await assert.rejects(
+      waitForAdminOp(shallowCopy as unknown as AdminOpOutcome, { server }),
+      (error: unknown) => error instanceof InvalidInputError && error.field === "outcome",
+    );
+  });
+
+  it("rejects prototype-inheriting objects and subclasses of an SDK outcome", async () => {
+    const genuine = await realAdminOutcome();
+
+    const delegated = Object.create(genuine) as Record<string, unknown>;
+    assert.equal(delegated["kind"], "allowed");
+    assert.deepEqual(delegated["admin"], genuine.admin);
+    assert.equal(
+      isAdminOpOutcome(delegated),
+      false,
+      "inheriting from a genuine SDK outcome via the prototype chain must not inherit its brand",
+    );
+
+    class ForgedAdminOutcome extends Error {
+      readonly kind = "allowed" as const;
+      readonly submission = genuine.kind === "allowed" ? genuine.submission : undefined;
+      readonly admin = genuine.admin;
+    }
+    const subclassInstance = new ForgedAdminOutcome("forged");
+    assert.equal(isAdminOpOutcome(subclassInstance), false);
+
+    // Even reparenting a subclass instance onto the real outcome fails the identity check.
+    Object.setPrototypeOf(subclassInstance, genuine);
+    assert.equal(isAdminOpOutcome(subclassInstance), false);
+  });
+
+  it("rejects a Proxy wrapping a genuine SDK outcome", async () => {
+    const genuine = await realAdminOutcome();
+    const proxied = new Proxy(genuine, {});
+
+    assert.equal(proxied.kind, genuine.kind);
+    assert.deepEqual(proxied.admin, genuine.admin);
+    assert.equal(
+      isAdminOpOutcome(proxied),
+      false,
+      "a Proxy has distinct object identity and must not pass the WeakMap brand check",
+    );
+  });
+
+  it("never throws for odd, hostile, or non-object inputs", () => {
+    const hostileGetter = Object.defineProperty({}, "admin", {
+      enumerable: true,
+      get() {
+        throw new Error("getter trap");
+      },
+    });
+    const hostileProxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("proxy get trap");
+        },
+        has() {
+          throw new Error("proxy has trap");
+        },
+        getPrototypeOf() {
+          throw new Error("proxy prototype trap");
+        },
+        ownKeys() {
+          throw new Error("proxy ownKeys trap");
+        },
+      },
+    );
+    const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+
+    const oddInputs: unknown[] = [
+      undefined,
+      null,
+      false,
+      true,
+      0,
+      NaN,
+      Infinity,
+      "",
+      "allowed",
+      1n,
+      Symbol("adminOpBrand"),
+      () => undefined,
+      Object.assign(() => undefined, { kind: "allowed", admin: { op: "freeze", guard: GUARD } }),
+      [],
+      new Date(),
+      new Map(),
+      new Set(),
+      /freeze/,
+      new Error("plain error"),
+      Object.create(null),
+      hostileGetter,
+      hostileProxy,
+      revokedProxy,
+    ];
+
+    for (const input of oddInputs) {
+      assert.doesNotThrow(() => {
+        assert.equal(isAdminOpOutcome(input), false);
+      });
+    }
+  });
+});
+
+/** Same-key rotation guard (issue #676). */
+describe("submitRotateAgentKey same-key guard (issue #676)", () => {
+  const adminKp = Keypair.random();
+
+  it("rejects a target key equal to the known current key before any RPC", async () => {
+    const newAgent = Keypair.random();
+    const server = createMockServer(adminKp.publicKey());
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: server as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: newAgent.publicKey(),
+        pollIntervalMs: 1,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof InvalidInputError);
+        assert.match(error.message, /same_as_current_key/);
+        return true;
+      },
+    );
+    assert.equal(server.getSentTx(), null, "an equal-key rotation must not submit");
+  });
+
+  it("compares keys across input formats (Keypair vs hex)", async () => {
+    const newAgent = Keypair.random();
+    const hex = Buffer.from(newAgent.rawPublicKey()).toString("hex");
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: createMockServer(adminKp.publicKey()) as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: hex,
+        pollIntervalMs: 1,
+      }),
+      InvalidInputError,
+    );
+  });
+
+  it("accepts a different replacement key and still records the public new key", async () => {
+    const newAgent = Keypair.random();
+    const currentAgent = Keypair.random();
+    const outcome = await submitRotateAgentKey({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      newAgent,
+      currentAgent: currentAgent.publicKey(),
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    assert.equal(outcome.admin.newAgent, newAgent.publicKey());
+  });
+
+  it("rejects a malformed current key with InvalidInputError", async () => {
+    const newAgent = Keypair.random();
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: createMockServer(adminKp.publicKey()) as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: "not-a-key",
+        pollIntervalMs: 1,
+      }),
+      InvalidInputError,
+    );
+  });
+});
+
+/** Polling cadence and boundaries for waitForAdminOp (issue #677). */
+describe("waitForAdminOp polling and backoff (issue #677)", () => {
+  const adminKp = Keypair.random();
+
+  async function submittedFreeze(): Promise<AdminOpOutcome> {
+    const outcome = await submitFreeze({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    return outcome as AdminOpOutcome;
+  }
+
+  function clockWithSleeps(sleeps: number[]) {
+    const clock = new FakeClock();
+    return {
+      clock,
+      wrapped: {
+        now: () => clock.now(),
+        sleep: (ms: number) => {
+          sleeps.push(ms);
+          return clock.sleep(ms);
+        },
+      },
+    };
+  }
+
+  it("confirms on the first poll without sleeping", async () => {
+    const outcome = await submittedFreeze();
+    const sleeps: number[] = [];
+    const { wrapped: tracked } = clockWithSleeps(sleeps);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2001 };
+      },
+    } as unknown as never;
+
+    const result = await waitForAdminOp(outcome, { server, clock: tracked });
+    assert.equal(result.status, "confirmed");
+    assert.equal(result.ledger, 2001);
+    assert.equal(reads, 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  it("polls every 1000ms by default and confirms after several polls", async () => {
+    const outcome = await submittedFreeze();
+    const sleeps: number[] = [];
+    const { clock, wrapped: tracked } = clockWithSleeps(sleeps);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return reads < 3
+          ? { status: rpc.Api.GetTransactionStatus.NOT_FOUND }
+          : { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2003 };
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, { server, clock: tracked });
+    await settle();
+    assert.equal(reads, 1);
+    assert.deepEqual(sleeps, [1000]);
+
+    clock.advance(999);
+    await settle();
+    assert.equal(reads, 1, "no poll before the documented 1000ms default");
+
+    clock.advance(1);
+    await settle();
+    assert.equal(reads, 2);
+    assert.deepEqual(sleeps, [1000, 1000]);
+
+    clock.advance(1000);
+    await settle();
+    const result = await pendingWait;
+    assert.equal(reads, 3);
+    assert.deepEqual(sleeps, [1000, 1000]);
+    assert.equal(result.status, "confirmed");
+    assert.equal(result.ledger, 2003);
+  });
+
+  it("reports failed from a scripted response sequence", async () => {
+    const outcome = await submittedFreeze();
+    const clock = new FakeClock();
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return reads === 1
+          ? { status: rpc.Api.GetTransactionStatus.NOT_FOUND }
+          : { status: rpc.Api.GetTransactionStatus.FAILED, ledger: 2004 };
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, { server, clock, pollIntervalMs: 100 });
+    await settle();
+    clock.advance(100);
+    const result = await pendingWait;
+    assert.equal(result.status, "failed");
+    assert.equal(result.ledger, 2004);
+    assert.equal(reads, 2);
+  });
+
+  it("returns pending at the 30000ms default timeout boundary, never confirmed", async () => {
+    const outcome = await submittedFreeze();
+    const { wrapped, clock } = clockWithSleeps([]);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+      },
+    } as unknown as never;
+
+    let settled = false;
+    const pendingWait = waitForAdminOp(outcome, { server, clock: wrapped }).then((result) => {
+      settled = true;
+      return result;
+    });
+    await settle();
+
+    for (let i = 0; i < 29; i += 1) {
+      clock.advance(1000);
+      await settle();
+    }
+    assert.equal(reads, 30, "polls at t=0 through t=29000");
+    assert.equal(settled, false, "still waiting one second before the 30000ms default");
+
+    clock.advance(1000);
+    await settle();
+    const result = await pendingWait;
+    assert.equal(result.status, "pending");
+    assert.equal(result.ledger, null);
+    assert.match(result.detail, /not confirmed within 30000ms/);
+    assert.equal(reads, 30, "no poll after the timeout boundary");
+    assert.notEqual(result.status, "confirmed");
+  });
+
+  it("returns undetermined when an RPC error lands mid-poll", async () => {
+    const outcome = await submittedFreeze();
+    const clock = new FakeClock();
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        if (reads === 1) return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+        throw new Error("rpc blip mid-poll");
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, {
+      server,
+      clock,
+      timeoutMs: 1_000,
+      pollIntervalMs: 100,
+    });
+    await settle();
+    assert.equal(reads, 1);
+    clock.advance(100);
+    const result = await pendingWait;
+    assert.equal(result.status, "undetermined");
+    assert.match(result.detail, /rpc blip mid-poll/);
+    assert.equal(reads, 2);
+  });
+});

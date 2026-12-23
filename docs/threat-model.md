@@ -12,6 +12,8 @@ Where each of those inputs actually enters or leaves the SDK — signer callback
 auth digests, RPC data, telemetry, logs, and adapters — is mapped separately in
 the [attack-surface inventory](./attack-surface.md). That document is an
 inventory of boundaries, not a second threat model: the threats stay here.
+The full inventory of fail-closed paths, documented exceptions, and verifying
+tests is maintained in [ADR: Fail-Closed Defaults](./adr-fail-closed.md).
 
 ---
 

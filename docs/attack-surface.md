@@ -182,6 +182,10 @@ changes — not on a schedule.
    duplicating it is how the two documents drift apart.
 5. **When `threat-model.md` gains a threat**, check whether it introduces a new
    boundary; if it does, add a row here and link the two.
+6. **When a PR touches the enforcement path** (`src/tx.ts`, `src/invoke.ts`,
+   `src/policy.ts`, `src/preflight.ts`), complete the
+   [module-level security review checklist](../CONTRIBUTING.md#module-level-security-review-checklist)
+   before approval.
 
 The pass should take minutes, not hours. If it takes longer, the inventory has
 fallen behind and the fix is to bring it current, not to write a longer

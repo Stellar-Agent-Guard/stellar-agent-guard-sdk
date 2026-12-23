@@ -510,6 +510,81 @@ export function batchDecisionKindFor(
   return refusal.kind;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function freezeContractCall(call: ContractCall): ContractCall {
+  return Object.freeze({
+    ...call,
+    args: Object.freeze([...call.args]) as ContractCall["args"],
+  });
+}
+
+function freezeDecision(decision: PreFlightDecision): PreFlightDecision {
+  if (decision.kind === "blocked") {
+    return Object.freeze({
+      ...decision,
+      diagnosticEvents: Object.freeze([...decision.diagnosticEvents]) as unknown[],
+    });
+  }
+  if (decision.kind === "admissible") {
+    return Object.freeze({
+      ...decision,
+      ...(decision.resourceBreakdown
+        ? { resourceBreakdown: Object.freeze({ ...decision.resourceBreakdown }) }
+        : {}),
+      ...(decision.provenance ? { provenance: Object.freeze({ ...decision.provenance }) } : {}),
+    });
+  }
+  return Object.freeze({ ...decision });
+}
+
+function freezeDecisionHookArg(value: unknown): unknown {
+  if (!isPlainObject(value)) return value;
+  if (typeof value["allowed"] === "boolean" && typeof value["kind"] === "string") {
+    return freezeDecision(value as unknown as PreFlightDecision);
+  }
+  const copy: Record<string, unknown> = { ...value };
+  if (isPlainObject(copy["toolCall"])) {
+    const tc = copy["toolCall"];
+    copy["toolCall"] = Object.freeze({
+      ...tc,
+      ...(isPlainObject(tc["args"]) ? { args: Object.freeze({ ...tc["args"] }) } : {}),
+    });
+  }
+  if (isPlainObject(copy["arguments"])) {
+    copy["arguments"] = Object.freeze({ ...copy["arguments"] });
+  }
+  return Object.freeze(copy);
+}
+
+function freezeBlockedInfo(info: GuardBlockedInfo): GuardBlockedInfo {
+  return Object.freeze({
+    ...info,
+    ...(info.call ? { call: freezeContractCall(info.call) } : {}),
+    ...(info.calls ? { calls: Object.freeze(info.calls.map(freezeContractCall)) } : {}),
+    ...(info.verdicts ? { verdicts: Object.freeze(info.verdicts.map(freezeDecision)) } : {}),
+  });
+}
+
+function freezeBatchDecisionInfo(info: GuardBatchDecisionInfo): GuardBatchDecisionInfo {
+  return Object.freeze({
+    ...info,
+    calls: Object.freeze(info.calls.map(freezeContractCall)),
+    verdicts: Object.freeze(info.verdicts.map(freezeDecision)),
+  });
+}
+
+function freezeMappingErrorInfo(info: GuardMappingErrorInfo): GuardMappingErrorInfo {
+  return Object.freeze({
+    ...info,
+    ...("request" in info ? { request: freezeDecisionHookArg(info.request) } : {}),
+  });
+}
+
 /**
  * Fire an action-level batch decision hook (`onBatchDecision`) without letting it affect the verdict.
  *
@@ -521,8 +596,9 @@ export function runBatchDecisionHook(
   logger?: BlockedHookLogger,
 ): void {
   if (!hook) return;
+  const frozen = freezeBatchDecisionInfo(info);
   isolateHookRun(
-    () => hook(info),
+    () => hook(frozen),
     `stellar-agent-guard: the ${info.adapter} adapter's onBatchDecision callback threw (or rejected); the guard's verdict stands.`,
     logger,
   );
@@ -541,8 +617,9 @@ export function runDecisionHook<TArgs extends readonly unknown[]>(
   logger?: BlockedHookLogger,
 ): void {
   if (!hook) return;
+  const frozenArgs = args.map(freezeDecisionHookArg) as unknown as TArgs;
   isolateHookRun(
-    () => hook(...args),
+    () => hook(...frozenArgs),
     `stellar-agent-guard: the ${adapter} adapter's onDecision callback threw (or rejected); the guard's verdict stands.`,
     logger,
   );
@@ -562,8 +639,9 @@ export function runMappingErrorHook(
   logger?: BlockedHookLogger,
 ): void {
   if (!hook) return;
+  const frozen = freezeMappingErrorInfo(info);
   isolateHookRun(
-    () => hook(info),
+    () => hook(frozen),
     `stellar-agent-guard: the ${info.adapter} adapter's onMappingError callback threw (or rejected); the halt stands and the action was not executed.`,
     logger,
   );
@@ -588,8 +666,9 @@ export function runBlockedHook(
   logger?: BlockedHookLogger,
 ): void {
   if (!hook) return;
+  const frozen = freezeBlockedInfo(info);
   isolateHookRun(
-    () => hook(info),
+    () => hook(frozen),
     `stellar-agent-guard: the ${info.adapter} adapter's onBlocked callback threw (or rejected); the halt stands and the action was not executed.`,
     logger,
   );
