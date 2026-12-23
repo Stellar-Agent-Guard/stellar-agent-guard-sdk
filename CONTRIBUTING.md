@@ -57,6 +57,24 @@ git show --stat HEAD
 
 Do not modify the ruleset to work around a required check that is legitimately blocked.
 
+### Code owners
+
+[`.github/CODEOWNERS`](.github/CODEOWNERS) lists who is asked to review the enforcement
+modules (`src/preflight.ts`, `src/invoke.ts`, `src/tx.ts`, `src/policy.ts`), the
+workflows and the security docs. GitHub requests that review automatically when a pull
+request touches a listed path.
+
+**It is a request, not a guarantee.** A code owner being listed does not mean they
+looked, and a merged change to an owned file is not evidence that an owner approved it:
+the ruleset does not require code-owner approval, and the solo-maintainer bypass above
+applies. The enforced controls are still the `ci` check and the enforcement-path
+evidence gate.
+
+When you add an enforcement module or a security page, add its path to the file. List
+paths one by one and keep it free of a `*` rule, which would assign every file in the
+repository to one person. GitHub reads the file from the pull request's **base** branch,
+so an edit takes effect only once it is merged.
+
 CI reports **one required check**, plus a scheduled workflow that is deliberately not
 part of it:
 
