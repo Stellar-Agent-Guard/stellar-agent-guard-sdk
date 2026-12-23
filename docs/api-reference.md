@@ -73,6 +73,19 @@ Every constructor options object has a table (Option | Type | Default | Meaning)
 - `isRetryableHeartbeatFailure(error): boolean` — True only for the transport failures a bounded retry can plausibly fix: a `BroadcastError`, an `RpcTimeoutError`, a `SimulationError`. A policy refusal and an unclassifiable error are both `false` (issue #340).
 - `DEFAULT_HEARTBEAT_RETRY_OPTIONS` — The retry defaults: `maxAttempts: 1` (retries are opt-in), `baseDelayMs: 250`, `maxDelayMs: 5_000` (issue #340).
 
+#### Admin outcome fields
+
+Every admin submit outcome carries `outcome.admin` (`AdminOutcomeMetadata`), on every outcome arm — including a `pending` wait result, where it still describes the submitting operation. For the decisions these fields feed, follow the [admin incident runbook](admin-incident-runbook.md).
+
+| Field | Presence | Meaning | Safe action when absent |
+| --- | --- | --- | --- |
+| `op` | Always on an admin outcome | The operation submitted: `set_policy`, `freeze`, `unfreeze` or `rotate_agent_key`. | Not absent; if missing, the value is not an admin outcome: stop and reconcile from the transaction hash via the [admin incident runbook](admin-incident-runbook.md). |
+| `guard` | Always on an admin outcome | Contract address of the guard the operation targets. | Not absent; if missing, do not treat the transaction as belonging to the expected guard — reconcile before any follow-up in the [admin incident runbook](admin-incident-runbook.md). |
+| `policyHash` | Only for `set_policy` | Canonical content hash of the submitted policy. | Never infer the policy from another outcome; re-read the installed policy and run the [admin incident runbook](admin-incident-runbook.md#step-0--preview-the-policy-and-dms-state-read-only) preview before acting. |
+| `newAgent` | Only for `rotate_agent_key` | Public `G...` StrKey of the replacement agent key; never a secret or signature. | Do not assume a key rotated; read `AgentPubkey` on-chain as in [admin incident runbook Step 3](admin-incident-runbook.md#step-3--verify-the-rotation-on-chain-read-only). |
+
+For a `pending` outcome from `waitForAdminOp()`, `admin.op`, `admin.guard` and the operation-specific field (`policyHash` or `newAgent`) are the values from the submitting outcome. A `pending` wait is not a failure and not a confirmation: never rebroadcast; look up `transactionHash` instead, as the [admin incident runbook](admin-incident-runbook.md) describes.
+
 #### Operator Runbooks
 
 See the [Agent Key Rotation and Recovery runbook](concepts/custom-account-signing.md#operator-runbook-agent-key-rotation-and-recovery) for procedures to rotate the agent key of a custom account and recover from rotation failures.

@@ -108,7 +108,14 @@ const rotateHash = await rotateAgentKey(config); // submitRotateAgentKey({ newAg
 ```
 
 - **Preconditions:** the freeze is verified in Step 1; both operators have
-  confirmed the exact replacement public key.
+  confirmed the exact replacement public key. **Compare keys first:** read the
+  on-chain `AgentPubkey` and confirm it differs from the replacement key. The
+  helper `rotateAgentKey()` reads it and passes `currentAgent` to
+  `submitRotateAgentKey()`, which rejects an equal key with `InvalidInputError`
+  before any RPC. When the current key is unknown, the SDK cannot detect a
+  same-key rotation (it never reads the chain in the builder), so the operator
+  must compare first. A rotation to the same key is a no-op that looks like a
+  completed rotation in logs.
 - **Expected outcome:** `kind: "allowed"` and `rotateHash`; the contract re-binds
   its `AgentPubkey` storage and emits `agent_rotated` with old/new key
   fingerprints (`sha256(pubkey)[0..8]`, rendered as 16 hex characters).
