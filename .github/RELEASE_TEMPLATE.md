@@ -17,6 +17,10 @@ per-tag record; CHANGELOG.md is the cross-version record (issue #6 resolved
 "yes", executed in issue #81), and the two must be drafted from the same
 commits.
 
+Release details and Provenance record the published artifact (issue #712). Take
+them from the publish output as described in docs/releasing.md § "Fill in the
+release notes", never from a local `npm pack`.
+
 The type labels match the commit types CONTRIBUTING.md documents as in use:
 `feat`, `fix`, `docs`, `chore`, `ci`, `test`.
 -->
@@ -25,10 +29,34 @@ The type labels match the commit types CONTRIBUTING.md documents as in use:
 
 <!-- One line, imperative, no "this release". What a user would notice. -->
 
+## Release details
+
+<!-- All four rows are required. A release without a tarball name and an
+     integrity hash cannot be checked by the people installing it. -->
+
+| | |
+| --- | --- |
+| Version | `<x.y.z>` |
+| Tarball | `stellar-agent-guard-sdk-<x.y.z>.tgz` |
+| npm integrity | `sha512-<from npm view>` |
+| SHA-256 | `<from the publish run summary>` |
+
+## Provenance
+
+<!-- What the registry shows for this version, with a link to the publish run.
+     Without an attestation, write "None. This version was published without a
+     provenance attestation." Never leave it to be inferred. -->
+
+## Breaking changes
+
+<!-- For each break: the old shape, the new shape, and the one-line migration.
+     During 0.x a minor release may break. Write "None." when nothing does. -->
+
 ## Added
 
 <!-- New public API, new capability. Reference the PR or issue, e.g. (#194).
-     Breaking additions go in Added with a **BREAKING** marker, not here alone. -->
+     Breaking additions go here with a **BREAKING** marker as well as in
+     Breaking changes. -->
 
 ## Changed
 
@@ -39,7 +67,7 @@ The type labels match the commit types CONTRIBUTING.md documents as in use:
 ## Deprecated
 
 <!-- Still supported, scheduled for removal, with the version and the
-     replacement named. Say "no deprecations in this release" when empty. -->
+     replacement named. Write "None." when empty. -->
 
 ## Removed
 
@@ -51,14 +79,14 @@ The type labels match the commit types CONTRIBUTING.md documents as in use:
 
 ## Security
 
-<!-- Vulnerability disclosures only. Say the section is empty unless it is not;
-     a silently-empty Security section reads as a clean bill of health. -->
+<!-- Vulnerability disclosures, and changes that affect what the guard blocks,
+     signs or logs. Write "None." when there are none: a silently empty Security
+     section reads as a clean bill of health. -->
 
 ## Upgrade Notes
 
 <!-- Anything a user must DO: migration steps, config keys to add, values to
-     change. Delete this section only if there is genuinely nothing — and
-     prefer writing "No action required." over deleting it. -->
+     change. Write "No action required." when there is nothing to do. -->
 
 <!--
 Checklist before publishing:
@@ -66,6 +94,9 @@ Checklist before publishing:
 - [ ] `package.json` `version` equals the tag without its `v` — publish.yml
       fails the run otherwise, deliberately.
 - [ ] The `npm publish` run for this tag is green.
+- [ ] The tarball name, both hashes and the provenance status are filled in from
+      the publish output, and no `<placeholder>` is left.
+- [ ] Every section is present; an empty one says "None."
 - [ ] Every entry above cites a PR or issue number, or is traceable to one.
 - [ ] The "Current published version" header in docs/publishing-history.md has
       been bumped to this version.
