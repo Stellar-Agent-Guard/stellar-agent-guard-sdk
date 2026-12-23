@@ -1,0 +1,26 @@
+# Code owners for the enforcement path (issue #697).
+#
+# A match requests a review from the listed owner; it does not approve anything
+# and is not proof that a review happened. See CONTRIBUTING.md § "Code owners".
+#
+# There is deliberately no `*` rule: an unlisted file has no automatic owner.
+# Every path is anchored with a leading `/`. The last matching pattern wins, so
+# keep one path per line and do not add a broader rule below a narrower one.
+
+# Verdict, signing and policy encoding.
+/src/preflight.ts @aigbagbobila
+/src/invoke.ts @aigbagbobila
+/src/tx.ts @aigbagbobila
+/src/policy.ts @aigbagbobila
+
+# CI, publishing, and this file.
+/.github/workflows/ @aigbagbobila
+/.github/CODEOWNERS @aigbagbobila
+
+# Security documentation.
+/SECURITY.md @aigbagbobila
+/docs/adr-fail-closed.md @aigbagbobila
+/docs/attack-surface.md @aigbagbobila
+/docs/enforcement-scope.md @aigbagbobila
+/docs/security-posture.md @aigbagbobila
+/docs/threat-model.md @aigbagbobila
