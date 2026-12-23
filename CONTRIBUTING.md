@@ -164,6 +164,24 @@ scheme has to be renamed later.
 Anything still open when a phase closes gets an issue, not just a note in a pull request or a
 chat log.
 
+## Adding a new reason code
+
+**Contract-first rule:** the contracts repository (`stellar-agent-guard-contracts`, `src/types.rs` `Error`/`BlockReason` and `docs/reason-glossary.md`) **must ship the reason code first**. Until the contract ships it and the vendored fixtures are refreshed, the SDK treats any unrecognized reason symbol as `"unknown"` (fail-closed) rather than trusting an unpinned string.
+
+Follow these steps in order:
+
+1. **Refresh the vendored contract fixtures** — in `scripts/vendor-fixtures.ts`, bump the pinned `repoCommit` to the contract commit that added the code, then run `npm run vendor:refresh` to update `tests/fixtures/vendor/auth-checked-vocabulary.json` and `tests/fixtures/vendor/reasons.fixture.json` together with their provenance digests.
+2. **Register the code and guidance in `src/reasons.ts`** — add the numeric code to `GUARD_REASON_CODES` (and to `ACCOUNT_STATE_REASONS` if it is an account-state refusal rather than a policy refusal), then add its `title`, `body`, and `remediation` entry to `reasonMessagesEn` (which `explainReason()` and `reasonMessages` derive from).
+3. **Document the code in `docs/reason-codes.md`** — add a row to the reason-codes table (`Code`, `Name`, `Meaning`, `Example trigger`, `Safe next action`, `Class`, and `References` linking to `explainReason()` and the exact `#L<line>` in `tests/fixtures/vendor/reasons.fixture.json`).
+4. **Update `docs/glossary.md`** — add a glossary entry if the reason introduces a new domain concept.
+5. **Run the reason-code and docs-coverage tests**:
+   - `node --import tsx --test tests/unit/reasons.test.ts` — asserts `GUARD_REASON_CODES` matches `auth-checked-vocabulary.json` and `reasonMessagesEn` matches `reasons.fixture.json` in both directions.
+   - `node --import tsx --test tests/unit/reason-code-docs.test.ts` — the docs-coverage test that enforces `docs/reason-codes.md` against `GUARD_REASON_CODES`, `explainReason()`, `reasonMessagesEn`, and `ACCOUNT_STATE_REASONS`.
+   - `node --import tsx --test tests/unit/events.test.ts` — asserts differential `ScVal` decoding against the contract vocabulary fixture.
+   - `node scripts/check-doc-links.ts` — verifies relative links and `reasons.fixture.json#L...` line anchors.
+
+Example PRs: [PR #387](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/pull/387) (syncing `src/reasons.ts` and `explainReason()` with the vendored contract glossary) and [PR #515](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/pull/515) (adding the `docs/reason-codes.md` table and `tests/unit/reason-code-docs.test.ts` coverage gate).
+
 ## Releasing
 
 Version bumps, tags, npm publish, and the 0.x breaking-change policy are
@@ -238,7 +256,7 @@ This is the one canonical table; the README links here rather than repeating it.
 | --- | --- | --- | --- | --- |
 | Unit | `npm test` | no | no | **Every PR.** Run by the required `ci` check. |
 | Type-level | `npm run test:types` | no | no | Every PR that changes an exported type or options interface. |
-| Coverage floor | `npm run test:coverage:floor` | no | no | Every PR touching `src/preflight.ts`, `src/policy.ts` or `src/invoke.ts` (the `ci` coverage gate). |
+| Coverage floor | `npm run test:coverage:floor` | no | no | Every PR touching `src/preflight.ts`, `src/policy.ts`, `src/invoke.ts`, or `src/telemetry.ts` (the `ci` coverage gate). |
 | Packaging | `npm run build && npm run test:exports && npm run test:pack && npm run test:packed-install` | no | no | A PR that adds or moves an export, or changes `package.json` / the build. |
 | Live (integration) | `npm run test:integration` | **yes** (Stellar testnet) | `.env.phase2` (template `.env.phase2.example`), or an ephemeral instance the runner provisions when `GUARD_FIXTURE` is unset | **Only** a PR that touches the enforcement path (below). Also run weekly by `live-suite`; never on a PR. |
 | Mutation spike | `npm run test:mutation` | no | no | Never for a PR; scheduled/manual informational report only. See [mutation testing](docs/mutation-testing.md). |
@@ -346,7 +364,7 @@ Both tiers run through one runner configuration, `tests/test.config.ts`, read by
 | `npm run test:integration` | `integration` (`tests/integration`) | Live; concurrency pinned to `1`. Supports two execution modes: (1) **Default ephemeral mode**: automatically deploys an isolated on-chain instance per run, eliminating sequence collisions and rolling window pollution from concurrent suites; (2) **Shared-instance mode**: opt in via `GUARD_FIXTURE=tests/fixtures/phase2-instance.json` (or `GUARD_FIXTURE=shared`) to run against `.env.phase2`, emitting an explicit warning about concurrent run hazards. Serialized in CI via `concurrency: live-suite`. |
 | `npm run test:all` | every project, one run | Both suites in a single invocation. |
 | `npm run test:coverage` | every project, one run, coverage | Node's `--experimental-test-coverage`; needs `.env.phase2`, because the integration project is included. |
-| `npm run test:coverage:floor` | `unit` (`tests/unit`) | Offline, no secret: `c8` with a **per-file** floor on the verdict-critical path (`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts`), thresholds in [`.c8rc.json`](.c8rc.json). This is the coverage gate `ci` runs. |
+| `npm run test:coverage:floor` | `unit` (`tests/unit`) | Offline, no secret: `c8` with a **per-file** floor on the verdict-critical path (`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts`) and `src/telemetry.ts`, thresholds in [`.c8rc.json`](.c8rc.json). This is the coverage gate `ci` runs. |
 
 Both projects share the `tsx` transform, so the same `src/` modules load
 identically in either tier. A project's invariants — its directory has matching
@@ -435,10 +453,10 @@ Two coverage commands, two tools, and the difference matters:
   gate `ci` runs.
 
 The floor applies **per file** to the three verdict-critical modules —
-`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts` — and starts at the
-measured baseline for those files (line 90 / branch 71 / function 92, measured
-2026-09-29), so it is honest rather than aspirational: it fails only on a real
-regression.
+`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts` — and `src/telemetry.ts`,
+and starts just below the measured baseline for those files (line 94 / branch 85 /
+function 94, measured 2026-12-23), so it is honest rather than aspirational: it
+fails only on a real regression.
 
 **Ratchet rule:** raise the floor only in a deliberate PR that raises the tests
 first — measure the new number (`npm run test:coverage:floor`), then bump the
