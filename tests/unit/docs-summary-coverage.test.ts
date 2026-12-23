@@ -37,9 +37,7 @@ function navigationTargets(markdown: string): string[] {
 describe("GitBook SUMMARY.md coverage (#702)", () => {
   it("lists every public docs Markdown page or explains its exclusion", () => {
     const summary = readFileSync(summaryPath, "utf8");
-    const listed = new Set(
-      navigationTargets(summary).map((target) => resolve(docs, target)),
-    );
+    const listed = new Set(navigationTargets(summary).map((target) => resolve(docs, target)));
     const missing = allMarkdown(docs)
       .filter((file) => !excluded.has(relative(docs, file).split(sep).join("/")))
       .filter((file) => !listed.has(file))
