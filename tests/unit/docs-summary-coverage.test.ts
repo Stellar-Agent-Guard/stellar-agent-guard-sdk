@@ -1,7 +1,7 @@
 /** GitBook navigation coverage: every public docs page must be discoverable. */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { describe, it } from "node:test";
 
 const root = resolve(import.meta.dirname, "../..");
