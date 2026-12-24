@@ -11,8 +11,148 @@
  */
 import type { InvokeRetryMetadata } from "./retry.ts";
 
+const URL_IN_TEXT = /https?:\/\/[^\s"'`<>]+/gi;
+
+/**
+ * Remove credentials and query strings from any http(s) URL in `text`.
+ *
+ * RPC endpoints often carry an API token in the userinfo (`user:token@host`)
+ * or the query string (`?api_key=token`). Errors and log lines keep the host
+ * and path — which is what an operator needs to locate the endpoint — but never
+ * the secret parts. Non-URL text is returned unchanged.
+ */
+export function redactUrlCredentials(text: string): string {
+  if (!/https?:\/\//i.test(text)) return text;
+  return text.replace(URL_IN_TEXT, (match) => {
+    let candidate = match;
+    let suffix = "";
+    // A URL in prose may end in punctuation ("...token)."): move it out so the
+    // URL parser sees the real URL, then put it back.
+    while (candidate.length > 0 && /[).,;:!?]$/.test(candidate)) {
+      suffix = candidate.slice(-1) + suffix;
+      candidate = candidate.slice(0, -1);
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (
+        parsed.username === "" &&
+        parsed.password === "" &&
+        parsed.search === "" &&
+        parsed.hash === ""
+      ) {
+        return match;
+      }
+      parsed.username = "";
+      parsed.password = "";
+      parsed.search = "";
+      parsed.hash = "";
+      return `${parsed.toString()}${suffix}`;
+    } catch {
+      // Not a parseable URL: still strip a userinfo/query tail conservatively.
+      const withoutCredentials = candidate.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1");
+      const withoutQuery = withoutCredentials.replace(/[?#].*$/, "");
+      return `${withoutQuery}${suffix}`;
+    }
+  });
+}
+
+/** Redact URLs in an error message (or arbitrary thrown value) for display. */
+export function redactedErrorMessage(error: unknown): string {
+  return redactUrlCredentials(error instanceof Error ? error.message : String(error));
+}
+
+function hasUrlCredentials(value: unknown, seen: WeakSet<object>): boolean {
+  if (typeof value === "string") return redactUrlCredentials(value) !== value;
+  if (value === null || typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (value instanceof Error) {
+    if (redactUrlCredentials(value.message) !== value.message) return true;
+    if (value.stack !== undefined && redactUrlCredentials(value.stack) !== value.stack) return true;
+    if ("cause" in value && hasUrlCredentials((value as { cause?: unknown }).cause, seen))
+      return true;
+    for (const key of Object.keys(value)) {
+      if (hasUrlCredentials((value as unknown as Record<string, unknown>)[key], seen)) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(value)) return value.some((item) => hasUrlCredentials(item, seen));
+  return Object.values(value as Record<string, unknown>).some((item) =>
+    hasUrlCredentials(item, seen),
+  );
+}
+
+function cloneSanitized<T>(value: T, seen: WeakMap<object, unknown>): T {
+  if (typeof value === "string") return redactUrlCredentials(value) as T;
+  if (value === null || typeof value !== "object") return value;
+  const cached = seen.get(value);
+  if (cached !== undefined) return cached as T;
+  if (value instanceof Error) {
+    const clone = Object.create(Object.getPrototypeOf(value)) as Error;
+    seen.set(value, clone);
+    Object.defineProperty(clone, "name", {
+      value: value.name,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(clone, "message", {
+      value: redactUrlCredentials(value.message),
+      configurable: true,
+      writable: true,
+    });
+    if (value.stack !== undefined) {
+      Object.defineProperty(clone, "stack", {
+        value: redactUrlCredentials(value.stack),
+        configurable: true,
+        writable: true,
+      });
+    }
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (key === "name" || key === "message" || key === "stack") continue;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor) continue;
+      if ("value" in descriptor) {
+        Object.defineProperty(clone, key, {
+          ...descriptor,
+          value: cloneSanitized(descriptor.value, seen),
+        });
+      } else {
+        Object.defineProperty(clone, key, descriptor);
+      }
+    }
+    return clone as T;
+  }
+  if (Array.isArray(value)) {
+    const clone: unknown[] = [];
+    seen.set(value, clone);
+    for (const item of value) clone.push(cloneSanitized(item, seen));
+    return clone as T;
+  }
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  // Leave runtime objects with internal state (Headers, AbortSignal, ...) alone:
+  // they have no enumerable string fields to leak, and cloning them breaks them.
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  const clone: Record<string, unknown> = {};
+  seen.set(value, clone);
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    clone[key] = cloneSanitized(item, seen);
+  }
+  return clone as T;
+}
+
+/**
+ * Return `error` with URLs stripped of credentials in its message, stack and
+ * own fields (including Axios-style `config.url` and `response.config.url`).
+ * The original value is returned untouched when it contains no credentialed
+ * URL, so callers that compare errors by identity keep working.
+ */
+export function sanitizeSurfacedError<T>(error: T): T {
+  if (!hasUrlCredentials(error, new WeakSet<object>())) return error;
+  return cloneSanitized(error, new WeakMap<object, unknown>());
+}
+
 function causeOptions(cause: unknown): ErrorOptions | undefined {
-  return cause === undefined ? undefined : { cause };
+  return cause === undefined ? undefined : { cause: sanitizeSurfacedError(cause) };
 }
 
 /** The JSON-serializable shape `toJSON()` returns for a guard error. */
@@ -62,7 +202,8 @@ function serializeErrorField(value: unknown, depth: number): unknown {
   if (value === undefined || value === null) return value;
   const type = typeof value;
   if (type === "bigint") return (value as bigint).toString();
-  if (type === "string" || type === "number" || type === "boolean") return value;
+  if (type === "string") return redactUrlCredentials(value as string);
+  if (type === "number" || type === "boolean") return value;
   if (type === "function" || type === "symbol") return undefined;
   if (value instanceof Error) return summarizeCause(value, 0);
   if (value instanceof Uint8Array) return "[binary omitted]";
@@ -96,7 +237,10 @@ function serializeErrorField(value: unknown, depth: number): unknown {
 function summarizeCause(cause: unknown, depth: number): unknown {
   if (cause === undefined || cause === null) return cause;
   if (cause instanceof Error) {
-    const summary: Record<string, unknown> = { name: cause.name, message: cause.message };
+    const summary: Record<string, unknown> = {
+      name: cause.name,
+      message: redactUrlCredentials(cause.message),
+    };
     const code = (cause as { code?: unknown }).code;
     if (typeof code === "string" || typeof code === "number") summary.code = code;
     const nested = (cause as { cause?: unknown }).cause;
@@ -125,7 +269,10 @@ function summarizeCause(cause: unknown, depth: number): unknown {
  * logged.
  */
 export function guardErrorToJSON(error: Error): GuardErrorJSON {
-  const json: GuardErrorJSON = { name: error.name, message: error.message };
+  const json: GuardErrorJSON = {
+    name: error.name,
+    message: redactUrlCredentials(error.message),
+  };
   for (const [key, value] of Object.entries(error)) {
     if (key === "name" || key === "message" || key === "cause") continue;
     if (UNSERIALIZABLE_ERROR_KEYS.has(key)) continue;
@@ -140,7 +287,11 @@ export function guardErrorToJSON(error: Error): GuardErrorJSON {
 /** Base class for every error deliberately produced by this SDK. */
 export class GuardError extends Error {
   constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
+    const safeOptions =
+      options?.cause === undefined
+        ? options
+        : { ...options, cause: sanitizeSurfacedError(options.cause) };
+    super(redactUrlCredentials(message), safeOptions);
     this.name = new.target.name;
   }
 
@@ -200,15 +351,16 @@ export class InvalidInputError extends TypeError {
   readonly detail?: string | undefined;
 
   constructor(field: string, rule: string, detail?: string) {
-    const message = detail
-      ? `Invalid input for '${field}': violates rule '${rule}' (${detail})`
+    const safeDetail = detail === undefined ? undefined : redactUrlCredentials(detail);
+    const message = safeDetail
+      ? `Invalid input for '${field}': violates rule '${rule}' (${safeDetail})`
       : `Invalid input for '${field}': violates rule '${rule}'`;
     super(message);
     this.name = new.target.name;
     this.field = field;
     this.rule = rule;
-    if (detail !== undefined) {
-      this.detail = detail;
+    if (safeDetail !== undefined) {
+      this.detail = safeDetail;
     }
   }
 

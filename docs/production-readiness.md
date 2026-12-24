@@ -75,7 +75,7 @@ pages.
 - [ ] **The heartbeat interval is at most one third of the grace window.**
       `startHeartbeat()` refuses anything slower with `HeartbeatIntervalError`.
       *Verify:* `startHeartbeat()` starts without throwing, with `intervalMs`
-      recorded in the evidence. Docs: [keep the dead-man switch alive](agent-runtime.md#1-keep-the-dead-man-switch-alive).
+      recorded in the evidence. Docs: [keep the dead-man switch alive](agent-runtime.md#1-keep-the-dead-man-switch-alive) and [heartbeat cadence arithmetic](heartbeat-cadence.md).
 - [ ] **The grace window is longer than your worst-case recovery time.** A
       grace shorter than the time it takes an on-call human to fix a broken
       heartbeat freezes the account during every incident.
@@ -87,7 +87,7 @@ pages.
 - [ ] Opt in to bounded heartbeat retry (`retry: { maxAttempts: 3, … }`) so a
       brief RPC outage near the boundary does not freeze the account. Only
       transport failures are retried (`isRetryableHeartbeatFailure()`).
-- [ ] Use an interval of grace / 6 or tighter, leaving room for two missed beats.
+- [ ] Use an interval of grace / 6 or tighter, leaving room for two missed beats. See [the worked arithmetic and recommended ratio](heartbeat-cadence.md#worked-example-seven-day-grace).
 
 ## 3. Heartbeat monitoring
 

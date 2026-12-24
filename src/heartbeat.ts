@@ -26,6 +26,7 @@ import {
   SigningError,
   SimulationError,
   guardErrorToJSON,
+  redactedErrorMessage,
   type GuardErrorJSON,
 } from "./errors.ts";
 import { invoke, RpcTimeoutError, type InvokeDryRunVerdict, type InvokeOutcome } from "./invoke.ts";
@@ -877,7 +878,7 @@ function fullJitterDelay(attempt: number, options: ResolvedHeartbeatRetry): numb
 
 /** A one-line rendering of a failure, for the retry warning. */
 function describeFailure(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return redactedErrorMessage(error);
 }
 
 /** Warning callbacks are diagnostics only; a broken one must not stop the loop. */

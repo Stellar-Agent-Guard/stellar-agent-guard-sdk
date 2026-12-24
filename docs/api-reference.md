@@ -90,6 +90,10 @@ For a `pending` outcome from `waitForAdminOp()`, `admin.op`, `admin.guard` and t
 
 See the [Agent Key Rotation and Recovery runbook](concepts/custom-account-signing.md#operator-runbook-agent-key-rotation-and-recovery) for procedures to rotate the agent key of a custom account and recover from rotation failures.
 
+#### Heartbeat cadence: grace, interval and jitter
+
+See [Heartbeat cadence: grace, interval and jitter](heartbeat-cadence.md) for the relationship between `dms_grace_secs`, `intervalMs` and worst-case delay, a numeric worked example for a seven-day grace, why retry jitter is bounded, and what happens on a missed beat (linking to the late-beat reporting below).
+
 #### Heartbeat input validation (issue #341)
 
 `startHeartbeat()` validates its inputs **before** the scheduler exists, so a misconfiguration can never reach the first beat — and never even reads the grace window from the chain. Each failure names the offending field:

@@ -28,6 +28,7 @@
   * [HTTP Service Example](examples/http-service.md)
 * [Policy Cookbook](policy-cookbook.md)
 * [Running an Agent 24/7](agent-runtime.md)
+* [Heartbeat Cadence](heartbeat-cadence.md)
 * [Admin Incident Runbook](admin-incident-runbook.md)
 * [Production Readiness Checklist](production-readiness.md)
 * [Architecture](architecture.md)

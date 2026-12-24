@@ -28,6 +28,8 @@ import {
   SigningError,
   SimulationError,
   guardErrorToJSON,
+  redactedErrorMessage,
+  sanitizeSurfacedError,
   type GuardErrorJSON,
 } from "./errors.ts";
 import { GUARD_AUTH_RESULTS, decodeAuthDecision } from "./events.ts";
@@ -233,7 +235,9 @@ export async function withRpcAbort<T>(
         if (settled) return;
         settled = true;
         cleanup();
-        reject(error);
+        // Scrub URL credentials from transport errors at the RPC boundary, so
+        // every caller that awaits this call sees a safe error message/fields.
+        reject(sanitizeSurfacedError(error));
       },
     );
   });
@@ -2119,7 +2123,7 @@ async function invokeDryRun(
       // never came from the host, so the verdict degrades to undetermined.
       verdict = "undetermined";
       detail = `enforced simulation succeeded but returned an invalid resource fee: ${
-        cause instanceof Error ? cause.message : String(cause)
+        redactedErrorMessage(cause)
       }`;
       error =
         cause instanceof GuardError
@@ -2249,7 +2253,7 @@ async function invokePipeline(
   } catch (cause) {
     // The enforced simulation passed, so a failure to turn its result into a
     // transaction is a defect in construction — never a guardrail deciding.
-    const detail = `transaction assembly failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    const detail = `transaction assembly failed: ${redactedErrorMessage(cause)}`;
     return {
       kind: "error",
       detail,
@@ -2296,7 +2300,9 @@ async function invokePipeline(
   } catch (error) {
     if (error instanceof RpcTimeoutError) throw error;
     const typed =
-      error instanceof GuardError ? error : new BroadcastError(String(error), { cause: error });
+      error instanceof GuardError
+        ? error
+        : new BroadcastError(redactedErrorMessage(error), { cause: error });
     return {
       kind: "error",
       detail: typed.message,
@@ -2423,7 +2429,7 @@ export async function enforceCall(
     } catch (error) {
       return {
         kind: "error",
-        detail: error instanceof Error ? error.message : String(error),
+        detail: redactedErrorMessage(error),
         error:
           error instanceof SigningError
             ? error
@@ -2485,12 +2491,15 @@ export async function enforceCall(
     // Ledger lookup or transport failure: the guard was never asked, so this is
     // `undetermined` rather than a refusal. The original error is kept as the
     // typed cause — it is the only thing that explains *why* the probe failed.
+    // A transport error can carry the RPC URL (and any credentials in it), so
+    // both the detail line and the cause are scrubbed of URL credentials.
+    const safeError = sanitizeSurfacedError(error);
     return {
       kind: "error",
-      detail: `probe failed: ${error instanceof Error ? error.message : String(error)}`,
+      detail: `probe failed: ${redactedErrorMessage(safeError)}`,
       error: new SimulationError("authorization probe failed", {
         stage: "probe",
-        cause: error,
+        cause: safeError,
       }),
       diagnosticEvents: [],
     };
@@ -2531,7 +2540,7 @@ export async function enforceCall(
     try {
       requiredAuth = requiredAuthorizationEntries(success);
     } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
+      const detail = redactedErrorMessage(cause);
       throw new SigningStageError(
         detail,
         cause instanceof ContractResponseError
@@ -2578,9 +2587,9 @@ export async function enforceCall(
         address = Address.fromScAddress(addressCredentials.address).toString();
       } catch (cause) {
         const detail = `required authorization has an invalid address payload: ${
-          cause instanceof Error ? cause.message : String(cause)
+                    redactedErrorMessage(cause)
         }`;
-        throw new SigningStageError(detail, new SigningError(detail, { cause }));
+          throw new SigningStageError(detail, new SigningError(detail, { cause }));
       }
 
       if (params.guardAuth && address === params.guardAuth.guard) {
@@ -2607,7 +2616,7 @@ export async function enforceCall(
           );
         } catch (error) {
           const detail = `could not sign guard authorization for ${address}: ${
-            error instanceof Error ? error.message : String(error)
+            redactedErrorMessage(error)
           }`;
           throw new SigningStageError(
             detail,
@@ -2645,7 +2654,7 @@ export async function enforceCall(
         );
       } catch (error) {
         const detail = `could not sign authorization for ${address}: ${
-          error instanceof Error ? error.message : String(error)
+          redactedErrorMessage(error)
         }`;
         throw new SigningStageError(detail, new SigningError(detail, { address, cause: error }));
       }
@@ -2669,7 +2678,7 @@ export async function enforceCall(
         if (cause instanceof RpcTimeoutError) throw cause;
         throw new SigningStageError(
           `could not read the current ledger to refresh auth entries: ${
-            cause instanceof Error ? cause.message : String(cause)
+            redactedErrorMessage(cause)
           }`,
           new AuthRefreshError("could not read the current ledger to refresh auth entries", {
             currentLedger: null,
@@ -2734,7 +2743,7 @@ export async function enforceCall(
       } catch (error) {
         if (error instanceof RpcTimeoutError) throw error;
         const detail = `could not refresh a near-expiry auth entry: ${
-          error instanceof Error ? error.message : String(error)
+          redactedErrorMessage(error)
         }`;
         throw new SigningStageError(
           detail,
@@ -2805,7 +2814,7 @@ export async function enforceCall(
     return {
       kind: "error",
       detail: `enforced simulation could not be prepared or run: ${
-        cause instanceof Error ? cause.message : String(cause)
+        redactedErrorMessage(cause)
       }`,
       error: new SimulationError("enforced simulation could not be prepared or run", {
         stage: "simulate",

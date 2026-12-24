@@ -98,11 +98,16 @@ does not mutate errors, adapter callbacks, or telemetry records.
 | Adapter `onBlocked` | `call`, including Soroban arguments | Forward only `adapter`, `kind`, `reason`, and `explanation` unless the destination is trusted | The `onBlocked` sink |
 | Telemetry with `includeRaw: false` (default) | Decoded event data only | Suitable for normal event handling, subject to the contract data policy | `diagnosticsToEvents` / listener decode |
 | Telemetry with `includeRaw: true` | RPC/XDR source payloads, including raw diagnostic event data | Debugging only; keep short-lived and redact before incident sharing | The consumer's telemetry export |
-| Injected logger metadata | SDK status fields and counters | Safe by default; private/secret/signer/signature/raw/diagnostic/payload/argument fields are omitted | `resolveLogger` / `redactLogMeta` |
+| Injected logger metadata | SDK status fields and counters | Safe by default; private/secret/signer/signature/raw/diagnostic/payload/argument/password/passphrase/credential/authorization/token/API-key/access-key/seed/mnemonic fields are omitted at any depth and in any casing, including inside `Error` causes and arrays; URL credentials in messages and metadata are stripped while host and path remain | `resolveLogger` / `redactLogMeta` / `redactUrlCredentials` |
 
 The SDK never logs private keys or signer output. It also does not place caller
-arguments or raw RPC payloads in its own logger metadata. The logger test pins
-both field removal and non-mutation; `includeRaw` tests pin that an explicitly
+arguments, raw RPC payloads or credentialed RPC URLs in its own logger metadata
+or error messages: `tests/unit/transport.test.ts` proves a marker token in a
+URL's userinfo or query string is absent from every surfaced message, JSON
+error field and logger field across connection, timeout and HTTP failure paths,
+while the host and path stay visible for diagnosis. `tests/unit/logger.test.ts`
+pins the sensitive-key policy at any depth and casing, `Error` cause traversal,
+cyclic metadata and non-mutation; `includeRaw` tests pin that an explicitly
 requested public payload remains available to its caller.
 
 ---

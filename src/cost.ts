@@ -42,7 +42,12 @@ import {
   type rpc,
   type xdr,
 } from "@stellar/stellar-sdk";
-import { ContractResponseError, InvalidFeeCeilingError, InvalidInputError } from "./errors.ts";
+import {
+  ContractResponseError,
+  InvalidFeeCeilingError,
+  InvalidInputError,
+  redactedErrorMessage,
+} from "./errors.ts";
 import { INCLUSION_FEE, normalizeFeeStroops, parseSimulationResourceFee } from "./tx.ts";
 import type { PreFlightDecision, PreFlightInterceptor } from "./preflight.ts";
 import type { ContractCall } from "./tx.ts";
@@ -1429,7 +1434,7 @@ export class CostPreChecker {
         feeSource: "fixed",
         percentile,
         attemptedRpc: true,
-        fallbackReason: `fee stats unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        fallbackReason: `fee stats unavailable: ${redactedErrorMessage(error)}`,
       };
     }
   }
