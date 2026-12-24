@@ -3,8 +3,8 @@
 <img src="Gemini_Generated_Image_mvimg2mvimg2mvim.jpeg" alt="Stellar Agent Guard" width="700"/>
 </p>
 <p align="center">
-<a href="https://github.com/aigbagbobila/stellar-agent-guard-sdk/actions/workflows/ci.yml">
-<img src="https://github.com/aigbagbobila/stellar-agent-guard-sdk/actions/workflows/ci.yml/badge.svg" alt="CI"/>
+<a href="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/actions/workflows/ci.yml">
+<img src="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/actions/workflows/ci.yml/badge.svg" alt="CI"/>
 </a>
 <a href="LICENSE">
 <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"/>
@@ -25,7 +25,8 @@
 
 An autonomous agent holding a wallet has a single point of failure: one prompt-injection or one buggy loop can drain it. Stellar Agent Guard makes that impossible on-chain — the agent's funds stay in its own smart account, and *every* transaction the account must authorize is intercepted by the contract's `__check_auth` and rejected pre-broadcast unless it satisfies the operator's installed policy: per-transaction spend caps, a rolling-window spend limit, recipient/asset allowlists, protocol allowlists, a pause switch, and a dead-man switch. This SDK provides the integration layer: pre-flight simulation interception, zero-broadcast fee estimation, agent-auth transaction signing, and dual-stream event telemetry for AI agent frameworks (LangChain, ElizaOS).
 
-**Status: Phase 2 complete — and the package is published.** [`stellar-agent-guard-sdk@0.1.1`](https://www.npmjs.com/package/stellar-agent-guard-sdk) is live on the npm registry (`npm install stellar-agent-guard-sdk`). All five enforcement scenarios were proven against live Stellar testnet (protocol 28) with real contract IDs, transaction hashes, and diagnostic events — evidence is recorded in [`tests/fixtures/integration-evidence.md`](tests/fixtures/integration-evidence.md). Phase 2 code is merged into `main` with green CI (`ci` status check). For historical release notes and publish pipeline reconciliation, see [`docs/publishing-history.md`](docs/publishing-history.md).
+<!-- Version inventory (issue #705): current package version is stamped in this status paragraph, the 60-second quickstart install command, and the Installation install command. The v0.2.0+ headings and 0.x policy references describe compatibility boundaries, not the current package version. tests/unit/quickstart-snippet.test.ts checks all current-version stamps against package.json. -->
+**Status: Phase 2 complete — and the package is published.** [`stellar-agent-guard-sdk@0.1.1`](https://www.npmjs.com/package/stellar-agent-guard-sdk) is live on the npm registry (`npm install stellar-agent-guard-sdk@0.1.1`). All five enforcement scenarios were proven against live Stellar testnet (protocol 28) with real contract IDs, transaction hashes, and diagnostic events — evidence is recorded in [`tests/fixtures/integration-evidence.md`](tests/fixtures/integration-evidence.md). Phase 2 code is merged into `main` with green CI (`ci` status check). For historical release notes and publish pipeline reconciliation, see [`docs/publishing-history.md`](docs/publishing-history.md).
 
 ## 🎯 What makes this different
 
@@ -36,7 +37,7 @@ Enforcement happens **inside the account itself**, via Soroban's native Custom A
 - **In-process simulation pricing**: `CostPreChecker` computes network resource and inclusion fees directly from the enforced simulation, avoiding dependencies on external profiling tools.
 - **Framework middleware**: Plug-and-play middleware for LangChain and validators for ElizaOS halt execution before external tool calls run.
 
-> ⚠️ **Disclaimer:** This is unaudited security tooling that gates real fund access. Do not deploy to mainnet without an independent audit. See the contracts repo's [SECURITY.md](https://github.com/aigbagbobila/stellar-agent-guard-contracts/blob/main/SECURITY.md).
+> ⚠️ **Disclaimer:** This is unaudited security tooling that gates real fund access. Do not deploy to mainnet without an independent audit. See the contracts repo's [SECURITY.md](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/SECURITY.md).
 
 ## What it does
 
@@ -80,7 +81,7 @@ transfer that violates its per-transaction cap, and print the verdict. Pre-fligh
 is read-only — it broadcasts nothing and pays no network fee.
 
 ```bash
-npm install stellar-agent-guard-sdk
+npm install stellar-agent-guard-sdk@0.1.1
 set -a; . ./.env.phase2; set +a   # agent + funded source secrets
 npx tsx quickstart.ts
 ```
@@ -176,7 +177,7 @@ integrating.
 ### Installation
 
 ```bash
-npm install stellar-agent-guard-sdk
+npm install stellar-agent-guard-sdk@0.1.1
 ```
 
 > **Module Format & Environment Note:**
@@ -200,7 +201,7 @@ targets, plus the environments that are explicitly unsupported — is in
 *(Or build locally from source with Node 24+)*
 
 ```bash
-git clone https://github.com/aigbagbobila/stellar-agent-guard-sdk.git
+git clone https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk.git
 cd stellar-agent-guard-sdk
 npm ci
 npm run build
@@ -1610,9 +1611,9 @@ Stellar Agent Guard operates across three dedicated repositories:
 
 | Repository | Role | Documentation |
 |---|---|---|
-| [**stellar-agent-guard-contracts**](https://github.com/aigbagbobila/stellar-agent-guard-contracts) | Soroban smart contracts implementing Custom Account Abstraction and spending policy firewall | [GitBook Docs](https://soroban-cost-estimator.gitbook.io/stellar-agent-guard-contracts/) |
-| [**stellar-agent-guard-sdk**](https://github.com/aigbagbobila/stellar-agent-guard-sdk) (this repo) | TypeScript SDK for pre-flight interception, simulation pricing, and AI agent framework integration | [GitHub](https://github.com/aigbagbobila/stellar-agent-guard-sdk) |
-| [**stellar-agent-guard-dashboard**](https://github.com/aigbagbobila/stellar-agent-guard-dashboard) | Client-side operator dashboard for policy deployment, inspection, and emergency panic-button freeze | [GitHub](https://github.com/aigbagbobila/stellar-agent-guard-dashboard) |
+| [**stellar-agent-guard-contracts**](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts) | Soroban smart contracts implementing Custom Account Abstraction and spending policy firewall | [GitBook Docs](https://soroban-cost-estimator.gitbook.io/stellar-agent-guard-contracts/) |
+| [**stellar-agent-guard-sdk**](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk) (this repo) | TypeScript SDK for pre-flight interception, simulation pricing, and AI agent framework integration | [GitHub](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk) |
+| [**stellar-agent-guard-dashboard**](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard) | Client-side operator dashboard for policy deployment, inspection, and emergency panic-button freeze | [GitHub](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-dashboard) |
 
 ## ✅ Verified against live testnet
 
@@ -1704,15 +1705,15 @@ This boundary is an inherent property of the platform (the auth context does not
 
 ## Contact
 
-- GitHub issues: <https://github.com/aigbagbobila/stellar-agent-guard-sdk/issues>
+- GitHub issues: <https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/issues>
 - Maintainer (GitHub): [@aigbagbobila](https://github.com/aigbagbobila)
 - Funding: This project has no funding channel — that's deliberate.
-- Security disclosures: see the local [SECURITY.md](SECURITY.md) for SDK issues; contract/protocol issues and deployed-instance incidents go to the contracts repo's [SECURITY.md](https://github.com/aigbagbobila/stellar-agent-guard-contracts/blob/main/SECURITY.md)
+- Security disclosures: see the local [SECURITY.md](SECURITY.md) for SDK issues; contract/protocol issues and deployed-instance incidents go to the contracts repo's [SECURITY.md](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/SECURITY.md)
 - Security review: [`docs/attack-surface.md`](docs/attack-surface.md) maps where untrusted data enters and leaves the SDK, and [`docs/threat-model.md`](docs/threat-model.md) states what can go wrong
 
 ## License
 
-Licensed under [MIT](LICENSE). This is unaudited security tooling that gates real fund access — see the contracts repo's [SECURITY.md](https://github.com/aigbagbobila/stellar-agent-guard-contracts/blob/main/SECURITY.md) before considering mainnet use.
+Licensed under [MIT](LICENSE). This is unaudited security tooling that gates real fund access — see the contracts repo's [SECURITY.md](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/SECURITY.md) before considering mainnet use.
 
 ## Contributing
 
@@ -1728,8 +1729,8 @@ a browser-safe core, and logger-optional silence. Departures are maintainer
 decisions (`tier:maintainer-decision`), not silent exceptions.
 
 Looking for something to work on? The
-[issue backlog](https://github.com/aigbagbobila/stellar-agent-guard-sdk/issues)
+[issue backlog](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/issues)
 holds scoped issues with Summary / Acceptance Criteria / Tech Stack — good first tasks for
 the Drips Stellar Wave contributor sprints.
 
-![Contributors](https://contrib.rocks/image?repo=aigbagbobila/stellar-agent-guard-sdk)
+![Contributors](https://contrib.rocks/image?repo=Stellar-Agent-Guard/stellar-agent-guard-sdk)

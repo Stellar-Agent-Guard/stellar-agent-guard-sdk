@@ -40,6 +40,8 @@ l**Note** (feat/fs-durability-auth-refresh-and-readme-sweep, PR #539): Adds the 
 
 **Note** (feat(invoke)/add-invokemany-for-sequential-multi-call-actions, PR #540 for #425): `src/invoke.ts` adds `invokeMany()` as a sequential orchestration wrapper over `invoke()` (preserving input order, sharing a single `deadlineMs` budget, forwarding `signal` and fee ceilings, and stopping on the first `blocked` outcome by default). Each call still runs through the unchanged `invoke()` pipeline, so the contract-side block/admit decision and the five live scenarios recorded below remain valid. A live `npm run test:integration` run was attempted on 2026-11-26: it matched the Phase 1 artifact identity (`f47919f92e78fdd034836aa61955fc338dd56a218c448c37df1867a8c3da0f63`), deployed the SAC token and guard instance (`CBKSIBZTO6XM7Q7YNDUK3AIWBJAPJJWOCUMAWXCOD4VROTZ3HSMPQQQ2`), and stopped at `initialize` with `txBadAuthExtra` (the pre-existing `main` issue noted above).
 
+**Note** (test/688-689-690-691-transport-semaphore-logger-and-heartbeat, PR #768 for #688/#689/#690/#691): `src/invoke.ts` and `src/preflight.ts` now pass surfaced error text through `redactedErrorMessage()`/`sanitizeSurfacedError()`, so a transport error that carries the RPC URL has its URL credentials scrubbed before it reaches a result detail, a typed cause, or a log line. This is a message-formatting change only: the probe, the enforced simulation, signing, broadcast and the guard's block/admit decision are untouched, and no error is reclassified. The five live scenarios recorded below therefore remain valid. No fresh live run was performed for this change.
+
 ## Instance under test
 
 | | |

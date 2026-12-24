@@ -12,11 +12,14 @@
  * 3. Exits with non-zero code if potential secrets are detected
  *
  * Usage: node scripts/check-secrets.ts
- *        npm run check:secrets (if added to package.json)
+ *        npm run check:secrets
  */
 
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { relative } from "node:path";
+import { relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Result of scanning a file
@@ -24,32 +27,72 @@ import { relative } from "node:path";
 interface ScanResult {
   filePath: string;
   lineNumber: number;
-  lineContent: string;
   matchedPattern: string;
 }
 
 /**
- * Regular expressions for detecting potential secrets
- * Focused on Stellar-specific secret patterns
+ * Credential formats that can safely be identified by their prefixes and
+ * encoded shape. Keep test values synthetic; never put real credentials here.
  */
 const SECRET_PATTERNS = [
   {
     name: "Stellar Secret Seed",
-    pattern: /S[A-Z2-9]{54}/,
+    pattern: /\bS[A-Z2-9]{55}\b/g,
     description: "Stellar secret seed (starts with S, 56 chars base32)",
+  },
+  {
+    name: "Private Key",
+    pattern: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g,
+    description: "PEM or OpenSSH private-key block",
+  },
+  {
+    name: "GitHub Token",
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    description: "GitHub personal, OAuth, app, or fine-grained token",
+  },
+  {
+    name: "AWS Access Key",
+    pattern: /\bAKIA[0-9A-Z]{16}\b/g,
+    description: "AWS access key ID",
+  },
+  {
+    name: "Slack Token",
+    pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+    description: "Slack token",
+  },
+  {
+    name: "Stripe Secret Key",
+    pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
+    description: "Stripe secret or restricted key",
+  },
+  {
+    name: "Google API Key",
+    pattern: /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+    description: "Google API key",
+  },
+  {
+    name: "OpenAI API Key",
+    pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g,
+    description: "OpenAI API key",
+  },
+  {
+    name: "npm Token",
+    pattern: /\bnpm_[A-Za-z0-9]{36}\b/g,
+    description: "npm access token",
   },
 ];
 
 /**
  * Check if a string matches any of the secret patterns
  */
-function findSecretsInText(
+export function findSecretsInText(
   text: string,
 ): Array<{ patternName: string; match: string; offset: number }> {
   const matches: Array<{ patternName: string; match: string; offset: number }> = [];
 
   for (const patternDef of SECRET_PATTERNS) {
     const regex = patternDef.pattern;
+    regex.lastIndex = 0;
     let match;
 
     while ((match = regex.exec(text)) !== null) {
@@ -158,38 +201,34 @@ function isAllowed(match: string, filePath: string): boolean {
  * Scan a single file for secrets
  */
 async function scanFile(filePath: string): Promise<ScanResult[]> {
-  try {
-    const content = await readFile(filePath, "utf8");
-    const lines = content.split("\n");
-    const results: ScanResult[] = [];
+  const content = await readFile(filePath, "utf8");
+  if (content.includes("\0")) return [];
+  const lines = content.split("\n");
+  const results: ScanResult[] = [];
 
-    for (let lineNum = 0; lineNum < lines.length; lineNum++) {
-      const line = lines[lineNum];
-      if (line === undefined) continue;
-      const secrets = findSecretsInText(line);
+  for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+    const line = lines[lineNum];
+    if (line === undefined) continue;
+    const secrets = findSecretsInText(line);
 
-      for (const secret of secrets) {
-        // Check if this match should be allowed
-        if (!isAllowed(secret.match, filePath)) {
-          results.push({
-            filePath: filePath,
-            lineNumber: lineNum + 1,
-            lineContent:
-              line.substring(0, Math.min(line.length, 100)) + (line.length > 100 ? "..." : ""),
-            matchedPattern: secret.patternName,
-          });
-        }
+    for (const secret of secrets) {
+      if (!isAllowed(secret.match, filePath)) {
+        results.push({
+          filePath,
+          lineNumber: lineNum + 1,
+          matchedPattern: secret.patternName,
+        });
       }
     }
-
-    return results;
-  } catch (error) {
-    // Don't error on missing files - just skip them
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      console.error(`Error scanning file ${filePath}: ${error}`);
-    }
-    return [];
   }
+
+  return results;
+}
+
+function trackedFiles(): string[] {
+  return execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+    .split("\0")
+    .filter((filePath) => filePath !== "");
 }
 
 /**
@@ -198,45 +237,16 @@ async function scanFile(filePath: string): Promise<ScanResult[]> {
 async function runSecretScan(): Promise<number> {
   console.log("🔍 Scanning for committed secret material...");
 
-  // List of files to scan - focusing on areas where secrets might accidentally be committed
-  // We'll scan a reasonable number of files to avoid memory issues
-  const filesToScan = [
-    // Source files (most likely to contain accidental secrets)
-    "src/policy.ts",
-    "src/invoke.ts",
-    "src/preflight.ts",
-    "src/telemetry.ts",
-
-    // Test files (excluding fixtures which are heavily allowlisted)
-    "tests/unit/policy.test.ts",
-    "tests/unit/preflight.test.ts",
-    "tests/unit/telemetry.test.ts",
-    "tests/integration/harness.ts",
-
-    // Docs
-    "docs/design-principles.md",
-    "docs/architecture.md",
-
-    // Scripts
-    "scripts/inspect-deployment.ts",
-    "scripts/sync-contract-fixtures.ts",
-    "scripts/vendor-fixtures.ts",
-    "scripts/deploy-phase2-instance.ts",
-  ];
-
+  const filesToScan = trackedFiles().filter(existsSync);
   let totalSecretsFound = 0;
   const secretsByFile: Record<string, ScanResult[]> = {};
 
   // Scan each file
   for (const filePath of filesToScan) {
-    try {
-      const secrets = await scanFile(filePath);
-      if (secrets.length > 0) {
-        secretsByFile[filePath] = secrets;
-        totalSecretsFound += secrets.length;
-      }
-    } catch (error) {
-      console.error(`Error processing file ${filePath}: ${error}`);
+    const secrets = await scanFile(filePath);
+    if (secrets.length > 0) {
+      secretsByFile[filePath] = secrets;
+      totalSecretsFound += secrets.length;
     }
   }
 
@@ -255,15 +265,7 @@ async function runSecretScan(): Promise<number> {
     console.log(`📄 ${relativePath}`);
 
     for (const secret of secrets) {
-      // Truncate line content for display and never show actual secrets
-      const displayLine =
-        secret.lineContent.length > 80
-          ? secret.lineContent.substring(0, 80) + "..."
-          : secret.lineContent;
-
       console.log(`   Line ${secret.lineNumber}: ${secret.matchedPattern}`);
-      console.log(`   Content: ${displayLine.replace(/[^\x20-\x7E]/g, ".")}`); // Replace non-printable/non-ASCII to avoid display issues
-      console.log();
     }
   }
 
@@ -277,7 +279,7 @@ async function runSecretScan(): Promise<number> {
 }
 
 // Run the scanner if this script is executed directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   runSecretScan()
     .then((exitCode) => {
       process.exit(exitCode);

@@ -47,9 +47,9 @@
 #     diagnostic artifact per leg.
 #
 # Every gate is still enforced; none is dropped, and none moved out of `ci`:
-#   typecheck -> `typecheck`        lint      -> `lint`
-#   format    -> `format check`      test      -> `unit tests`
-#   build     -> `build`
+#   secret scan -> `secret scan`     typecheck -> `typecheck`
+#   lint        -> `lint`            format    -> `format check`
+#   test        -> `unit tests`      build     -> `build`
 #   (plus `smoke test export resolution`, `export-map resolution (pack + install
 #    + import)`, `evidence structure check`, and `enforcement-path evidence gate`.)
 # ---------------------------------------------------------------------------
@@ -82,6 +82,9 @@ jobs:
 
       - name: install
         run: npm ci
+
+      - name: secret scan
+        run: npm run check:secrets
 
       # Cheapest static gates first (~2s each): a typo or lint error should fail
       # the run before the ~14s test suite or the ~6s pack/install step starts.
@@ -200,6 +203,9 @@ jobs:
       - name: evidence structure check
         run: node scripts/check-enforcement-evidence.ts --check-structure
 
+      - name: threat model evidence coverage
+        run: node scripts/check-threat-traceability.ts
+
       # A PR that changes the enforcement path must ship fresh live-testnet
       # evidence in the same PR. This checks the file list only: no network, no
       # secret, so it cannot go green on a missing credential.
@@ -245,6 +251,9 @@ jobs:
 
       - name: install
         run: npm ci
+
+      - name: secret scan
+        run: npm run check:secrets
 
       - name: typecheck
         run: npm run typecheck

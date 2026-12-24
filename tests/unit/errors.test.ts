@@ -18,8 +18,10 @@ import {
   ConcurrentTelemetryStreamError,
   ContractResponseError,
   FeeCapExceededError,
+  GUARD_ERROR_CODES,
   GuardBlockedError,
   GuardError,
+  GUARD_REASON_CODES,
   GuardUndeterminedError,
   HeartbeatBlockedError,
   HeartbeatDryRunError,
@@ -32,6 +34,7 @@ import {
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   PreFlightUndeterminedError,
   RateLimitedError,
@@ -41,6 +44,8 @@ import {
   SimulationError,
   decodeCheckResult,
   decodePolicy,
+  toUserMessage,
+  type GuardReason,
 } from "../../src/index.ts";
 import * as sdk from "../../src/index.ts";
 import { guardErrorToJSON, parseRetryAfterMs } from "../../src/errors.ts";
@@ -230,6 +235,10 @@ const ERROR_CASES: Array<[string, () => Error]> = [
   [
     "PolicyFileReadError",
     () => new PolicyFileReadError("read failed", { path: "/tmp/p.json", code: "ENOENT" }),
+  ],
+  [
+    "PolicyFileTooLargeError",
+    () => new PolicyFileTooLargeError({ path: "/tmp/p.json", size: 20, maxBytes: 10 }),
   ],
   [
     "PolicyValidationError",
@@ -448,6 +457,116 @@ describe("guard error JSON serialization (#477)", () => {
     assert.equal(json["reason"], "recipient_not_allowed");
     assert.equal(json["code"], 21);
     assert.equal(json["stage"], "preflight");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                 frozen public error-code tuple (issue #668)                 */
+/* -------------------------------------------------------------------------- */
+
+describe("GUARD_ERROR_CODES tuple (#668)", () => {
+  it("is frozen and exported from the package root", () => {
+    assert.ok(Array.isArray(GUARD_ERROR_CODES));
+    assert.ok(Object.isFrozen(GUARD_ERROR_CODES));
+    assert.ok(GUARD_ERROR_CODES.length > 0);
+  });
+
+  it("contains every fixed code and kind used by an exported error class", () => {
+    const seen = new Set<string>();
+    for (const [name, create] of ERROR_CASES) {
+      const instance = create() as unknown as { code?: unknown; kind?: unknown };
+      const code = instance.code;
+      const kind = instance.kind;
+      const isPlatformErrno = instance instanceof PolicyFileReadError;
+      // PolicyFileReadError classes carry platform errno strings, not SDK codes.
+      if (!isPlatformErrno && typeof code === "string") seen.add(code);
+      if (typeof kind === "string") seen.add(kind);
+      if (name === "PolicyFileTooLargeError") assert.equal(code, "EFBIG");
+    }
+    assert.deepEqual(
+      [...seen].sort(),
+      [...GUARD_ERROR_CODES].sort(),
+      "update GUARD_ERROR_CODES (or the class literal) so both lists match",
+    );
+  });
+
+  it("matches the docs/errors.md error-code table", () => {
+    const doc = readFileSync(resolve(process.cwd(), "docs/errors.md"), "utf8");
+    const start = doc.indexOf("\n## Error codes\n");
+    assert.notEqual(start, -1, 'docs/errors.md must contain an "## Error codes" section');
+    const section = doc.slice(start).split(/\n## /)[1] ?? "";
+    const documented = [...section.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]!);
+    assert.deepEqual([...documented].sort(), [...GUARD_ERROR_CODES].sort());
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                user-facing error messages (issue #669)                    */
+/* -------------------------------------------------------------------------- */
+
+const ADDRESS_PATTERN = /\b[GC][A-Z2-7]{55}\b/;
+const HASH_PATTERN = /\b[0-9a-f]{64}\b/i;
+const STACK_PATTERN = /\n\s+at\s+.+:\d+:\d+/;
+
+function assertSafeUserMessage(message: { message: string; nextStep: string }): void {
+  assert.ok(message.message.length > 0);
+  assert.ok(message.nextStep.length > 0);
+  assert.doesNotMatch(message.message, ADDRESS_PATTERN);
+  assert.doesNotMatch(message.message, HASH_PATTERN);
+  assert.doesNotMatch(message.message, STACK_PATTERN);
+  assert.doesNotMatch(message.nextStep, ADDRESS_PATTERN);
+  assert.doesNotMatch(message.nextStep, HASH_PATTERN);
+  assert.doesNotMatch(message.nextStep, STACK_PATTERN);
+}
+
+describe("toUserMessage (#669)", () => {
+  it("gives every exported error class a user sentence and next step", () => {
+    for (const [name, create] of ERROR_CASES) {
+      const error = create();
+      const result = toUserMessage(error);
+      assertSafeUserMessage(result);
+      assert.notEqual(result.message, "Something went wrong.", `generic fallback for ${name}`);
+      assert.equal(result.originalMessage, error.message);
+    }
+  });
+
+  it("gives every guard reason a user sentence and one next step", () => {
+    for (const reason of Object.keys(GUARD_REASON_CODES) as GuardReason[]) {
+      const blocked = toUserMessage(new GuardBlockedError({ reason, stage: "preflight" }));
+      assertSafeUserMessage(blocked);
+      assert.notEqual(blocked.message, "The guard stopped this action.", `fallback for ${reason}`);
+
+      const heartbeat = toUserMessage(new HeartbeatBlockedError({ reason }));
+      assertSafeUserMessage(heartbeat);
+      assert.notEqual(
+        heartbeat.message,
+        "The guard refused the heartbeat.",
+        `fallback for ${reason}`,
+      );
+    }
+  });
+
+  it("falls back to a generic sentence that leaks no internals", () => {
+    const hostile = new Error(
+      "request failed for GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ " +
+        "hash " +
+        "a".repeat(64) +
+        "\n    at doWork (/srv/app/secret.ts:10:5)",
+    );
+    for (const input of [hostile, null, undefined, {}, "boom", 42]) {
+      const result = toUserMessage(input);
+      assert.equal(result.message, "Something went wrong.");
+      assert.equal(result.nextStep, "Try again. If it still fails, contact support.");
+      assertSafeUserMessage(result);
+      assert.ok(!JSON.stringify({ ...result, originalMessage: "" }).includes("GA7QYNF7"));
+    }
+  });
+
+  it("is pure: the error is unchanged and repeated calls are equal", () => {
+    const error = new GuardBlockedError({ reason: "paused", stage: "preflight" });
+    const before = error.message;
+    assert.deepEqual(toUserMessage(error), toUserMessage(error));
+    assert.equal(error.message, before);
   });
 });
 
