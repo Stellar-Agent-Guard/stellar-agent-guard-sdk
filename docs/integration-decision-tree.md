@@ -29,6 +29,26 @@ flowchart TD
     Q5 -- "Several" --> BATCH["checkBatch() / assertBatchAllowed()"]
 ```
 
+## Choose the core entry point: `check()`, `invoke()`, or `cost()`
+
+These are different operations, not interchangeable aliases. The table covers
+the normal call (not a later transaction your own application might submit).
+
+| Entry point | Question answered | Broadcasts a transaction? | Result | Cost and network effects | Wrong-purpose failure |
+| --- | --- | --- | --- | --- | --- |
+| [`PreFlightInterceptor.check()`](api/interceptor.md) | “Would this call be admitted by the guard?” | **No** | Pre-flight verdict: `admissible`, `blocked` or `undetermined`, with diagnostics | Uses RPC simulation and ledger reads; no submission fee, but RPC calls have provider/rate-limit costs | Treating `admissible` as completed payment leaves funds unmoved; treating `undetermined` as allowed fails open |
+| [`invoke()`](api/invoke-pipeline.md) | “Can I enforce the guard and execute this call?” | **Yes**, by default, only after successful enforcement; `dryRun: true` does not broadcast | `allowed`, `blocked`, `pending` or `error` outcome with submission information | RPC simulation, signing and possible transaction inclusion fees; a submitted transaction can incur fees | Using it only to inspect a proposed spend can actually move funds; `pending` is not proof of success |
+| [`CostPreChecker` / cost estimation](api/cost-checker.md) | “What is the estimated resource/fee cost?” | **No** | Simulation-derived fee/resource quote, **not** an authorization verdict | RPC simulation; no on-chain inclusion fee | A cheap quote does not mean the guard will admit the call; cost estimates do not enforce policy |
+
+**Rule:** use `check()` to decide whether to proceed without submitting;
+use `invoke()` when the SDK should enforce and submit; use the
+[cost API](api/cost-checker.md) for a quote only. A separate caller-side
+submission after `check()` must still respect the verdict and the on-chain
+guard; a pre-flight verdict is advisory, not an on-chain guarantee.
+For runnable usage see [quickstart](../examples/quickstart.ts) and the
+[agent runtime](../examples/agent-runtime.ts). Full option signatures belong
+in the linked API references.
+
 ## The questions
 
 1. **Do you own the code that builds and submits the transaction?** If no agent

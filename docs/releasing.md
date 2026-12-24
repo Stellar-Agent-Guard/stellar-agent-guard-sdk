@@ -90,6 +90,15 @@ Checklist:
       [`RELEASE_TEMPLATE.md`](../.github/RELEASE_TEMPLATE.md) agrees with it — the
       changelog is the cross-version source, the release body the per-tag record
       (issue #6 decided "yes"; executed in issue #81).
+- [ ] The changelog and the publishing history agree.
+      `tests/unit/changelog-release-parity.test.ts` fails when a version named in
+      [`docs/publishing-history.md`](publishing-history.md), or the `package.json`
+      version, has no `CHANGELOG.md` section. A deliberate gap needs a marker with
+      a reason next to the affected entry, removed once the section exists:
+
+      ```html
+      <!-- changelog-parity: no-entry 0.1.1: reason -->
+      ```
 - [ ] `package.json` version bumped with the command, not by hand:
 
   ```bash
@@ -113,6 +122,45 @@ npm 2FA/automation-token setup — a second person cannot publish without it, an
 that credential is **outside this repo** by design. Do not work around a missing
 token with an alternate secret name.
 
+### Release dependency inventory (CycloneDX SBOM)
+
+The tag workflow generates two CycloneDX JSON inventories directly from the
+committed `package-lock.json`, with npm's built-in `npm sbom` command. Both must
+succeed before npm publishing begins; the published tarball is unchanged. For
+version `0.1.1`, the files are:
+
+- `stellar-agent-guard-sdk-0.1.1-production.cdx.json`: the production dependency
+  graph, including resolved transitive dependencies, without dev-only tooling.
+- `stellar-agent-guard-sdk-0.1.1-all-dependencies.cdx.json`: the complete
+  lockfile dependency graph, including development/build/test dependencies.
+
+After npm publishes successfully, the workflow attaches both files to the
+matching `v<version>` GitHub Release. If no release exists yet, it creates a
+draft using the release-notes template; the maintainer completes the notes and
+publishes the draft manually. If one exists, its notes are left alone. The
+`release-sbom-<version>` Actions artifact is also retained. If the attachment
+job fails after publishing, rerun only the failed job rather than attempting
+to publish the same npm version again.
+
+Consumers can download the matching assets from the GitHub Releases page and
+inspect `bomFormat`, `specVersion`, `metadata.component`, `components` and
+`dependencies` in a CycloneDX-aware viewer or JSON parser. Check that the root
+component package URL (`purl`) and version match the npm package and the release
+tag. npm may report the checkout directory as the component name. For example,
+from a checkout of that exact tag, regenerate the production inventory:
+
+```bash
+npm sbom --sbom-format=cyclonedx --sbom-type=library --package-lock-only --omit=dev > production.cdx.json
+```
+
+Compare component names, versions and dependency relationships with the release
+asset, not raw bytes: generator metadata such as timestamps and serial numbers
+can vary. These files describe the SDK's release lockfile; a consuming
+application may resolve different versions within the SDK's declared ranges.
+They are unsigned inventories, not an integrity signature or a vulnerability
+audit. Continue to verify the release tarball using its recorded SHA-256
+digest and audit your own application's resolved dependency graph.
+
 ## Post-publish verification
 
 ```bash
@@ -128,6 +176,29 @@ mkdir /tmp/sags-smoke && cd /tmp/sags-smoke && npm init -y >/dev/null
 npm install stellar-agent-guard-sdk
 node -e "import('stellar-agent-guard-sdk').then(m => console.log('OK', Object.keys(m).length, 'exports'))"
 ```
+
+### Fill in the release notes
+
+Copy [`RELEASE_TEMPLATE.md`](../.github/RELEASE_TEMPLATE.md) into the GitHub
+Release for the tag, once the `publish` run is green. Every section stays in the
+body: write "None." in one that has nothing to say, because a missing section
+looks the same as a forgotten one.
+
+- [ ] **Release details** come from the publish output, not from a local pack. The
+      tarball name and SHA-256 are in the `publish` run summary; the integrity
+      hash is what the registry serves:
+
+      ```bash
+      npm view stellar-agent-guard-sdk@<version> dist.tarball dist.integrity
+      ```
+- [ ] **Provenance** states what the registry shows for this version. The command
+      prints nothing when no attestation was published; say so in the notes:
+
+      ```bash
+      npm view stellar-agent-guard-sdk@<version> dist.attestations
+      ```
+- [ ] **Breaking changes**, **Security** and the remaining sections are taken from
+      this version's `CHANGELOG.md` section, and agree with it.
 
 If any step disagrees with the tag, **do not delete the version on npm** —
 publish a patch. Deletion breaks consumers whose lockfiles reference the

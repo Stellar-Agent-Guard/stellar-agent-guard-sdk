@@ -160,6 +160,17 @@ export interface SetPolicyParams extends AdminOpParams {
 
 export interface RotateAgentKeyParams extends AdminOpParams {
   newAgent: string | Uint8Array | Keypair;
+  /**
+   * The agent key currently registered on the guard, when the caller knows it.
+   *
+   * When supplied, `submitRotateAgentKey()` rejects with `InvalidInputError` if
+   * it equals `newAgent`: a rotation to the same key is a silent no-op that
+   * looks like a completed rotation in logs. The builder never reads the chain,
+   * so when this field is omitted the SDK cannot detect a same-key rotation;
+   * compare the on-chain `AgentPubkey` first, as the admin incident runbook
+   * requires.
+   */
+  currentAgent?: string | Uint8Array | Keypair | undefined;
 }
 
 /** The admin operation an outcome came from. */
@@ -497,13 +508,30 @@ export function submitUnfreeze(params: AdminOpParams): Promise<AdminOpOutcome> {
 
 /**
  * Submit rotate_agent_key to the guard contract with an admin signer.
+ *
+ * When `currentAgent` is supplied and matches `newAgent`, the call rejects with
+ * `InvalidInputError` before any RPC: a rotation to the same key is a no-op that
+ * would look like a completed rotation in logs. Without `currentAgent` the SDK
+ * cannot read the current key, so the caller must compare first (see the admin
+ * incident runbook).
  */
-export function submitRotateAgentKey(params: RotateAgentKeyParams): Promise<AdminOpOutcome> {
+export async function submitRotateAgentKey(params: RotateAgentKeyParams): Promise<AdminOpOutcome> {
+  const nextAgent = agentPublicKey(params.newAgent);
+  if (params.currentAgent !== undefined) {
+    const currentAgent = agentPublicKey(params.currentAgent);
+    if (currentAgent === nextAgent) {
+      throw new InvalidInputError(
+        "newAgent",
+        "same_as_current_key",
+        `the replacement agent key must differ from the current key (${currentAgent}); compare the on-chain AgentPubkey before rotating`,
+      );
+    }
+  }
   return submitAdminOp(
     "rotate_agent_key",
     params,
     buildRotateAgentKeyCall(params.guard, params.newAgent),
-    { op: "rotate_agent_key", guard: params.guard, newAgent: agentPublicKey(params.newAgent) },
+    { op: "rotate_agent_key", guard: params.guard, newAgent: nextAgent },
   );
 }
 

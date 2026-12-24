@@ -15,6 +15,8 @@ as the change — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Added
 
+- `examples/policy-rotation.ts` and a "Rotating a policy" section in `docs/admin-incident-runbook.md`: preview, diff, approve, submit, wait and verify a policy change, with a `--dry-run` switch that submits nothing (#710).
+- `docs/runtime-support.md`: which Node.js versions are tested and which are supported; `.nvmrc` now pins the tested major (#711).
 - `isRetryable(error)` and `isFailClosed(error)`: advisory, never-throwing predicates with an exhaustive registry of every exported error class. Retryable invoke classes (stale ledger, sequence collision, min fee) and rate limits are classified explicitly; fail-closed covers `GuardUndeterminedError` and wrapped transport failures, never policy blocks. The table in `docs/troubleshooting.md` documents every class and states that the predicates do not replace narrowing the outcome kind (#478).
 - `verifyGuardWasmStream(stream, { expected?, chunkSize? })`: verifies a downloaded guard artifact from an async iterable of bytes using a dependency-free incremental SHA-256 in `src/hash.ts`. SDK memory is bounded to a 64-byte block, a 64-word schedule and one yielded chunk; `verifyGuardWasm()` stays the buffered convenience wrapper. Both paths return the same `GuardWasmVerification`, including both hashes on mismatch (#476).
 - Seeded, offline fuzz coverage for `decodePolicy()` over hostile `ScVal` shapes: wrong types, malformed options, duplicate/unknown/unsorted fields, truncated and huge maps, huge vectors, numeric edges, malformed JS objects and `readPersistentEntry` missing entries. Every case is frozen, XDR-snapshotted and Proxy-budgeted, so decoding must stay typed, path-bearing, bounded and non-mutating (#475).
@@ -59,6 +61,9 @@ as the change — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - The contract's newer `auth_checked` outcomes in the reason vocabulary, each with its numeric code and English message: `no_pending_admin` (6), `recipient_blocked` (29), `protocol_call_rate_exceeded` (30), `decision_invariant_violation` (31), `asset_fn_not_allowed` (32) and `too_many_auth_contexts` (33). The table is now checked against the contracts repo's own vocabulary fixture instead of a copy kept in this repository (contracts #42).
 - `InvokePendingOutcome` and the `pending` arm of `InvokeOutcome`: `invoke()` now reports a transaction the network **accepted but did not confirm** within the polling budget as `kind: "pending"` rather than as either success or a failure. The outcome carries `transactionHash`, the `SubmissionResult`, a `detail` summary and `guidance` advising against rebroadcast, so a caller reconciles out of band (`getTransaction(hash)`) instead of risking duplicate execution by treating an in-flight transaction as a failed one. `startHeartbeat()` classifies the same outcome once through `onError` as a typed non-beat and does not rebroadcast or advance `lastBeatAt` (#299).
 - Malformed committed-event telemetry is observable without a logger: `poll()` counts a committed event whose topic/data XDR failed to decode in `dropped.malformedEvent` and `malformedEvents`, and `watch()`/`watchAll()` accept `onMalformed(count)` (once per page) and `onMalformedEvent({ ledger, transactionHash })` (per event). Only counts and safe metadata are exposed — never the malformed payload or its raw XDR — and both callbacks are isolated like `onGap` (#284).
+- `examples/http-service.mjs` and `docs/examples/http-service.md`: a `node:http` service that checks one transfer per request and answers 200, 400, 403 or 503 with a structured verdict (#708).
+- `examples/supervision.mjs`: the heartbeat and the telemetry listener in one process, with isolated failures, a health line and a bounded SIGINT shutdown; `--dry-run` needs no network or secrets (#709).
+- `docs/api-reference.md`: how to read a policy diff in review, which changes widen authority, and the rule that a widening change needs a second reviewer (#707).
 
 ### Changed
 
@@ -148,6 +153,8 @@ None.
 >    `npm view stellar-agent-guard-sdk versions time`. This changelog records what is
 >    **actually on the registry**: `0.1.0`, on the date above. No `0.1.1` entry is
 >    written until `0.1.1` is published.
+
+<!-- changelog-parity: no-entry 0.1.1: tagged as v0.1.1 but not on the npm registry; see fact 2 above. Remove this marker when the 0.1.1 section is written. -->
 
 [unreleased]: https://github.com/stellar-agent-guard/stellar-agent-guard-sdk/commits/main
 [0.1.0]: https://www.npmjs.com/package/stellar-agent-guard-sdk/v/0.1.0

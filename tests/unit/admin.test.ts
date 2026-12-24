@@ -958,3 +958,245 @@ describe("isAdminOpOutcome() forgery and brand-scope guarantees (issue #735)", (
     }
   });
 });
+
+/** Same-key rotation guard (issue #676). */
+describe("submitRotateAgentKey same-key guard (issue #676)", () => {
+  const adminKp = Keypair.random();
+
+  it("rejects a target key equal to the known current key before any RPC", async () => {
+    const newAgent = Keypair.random();
+    const server = createMockServer(adminKp.publicKey());
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: server as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: newAgent.publicKey(),
+        pollIntervalMs: 1,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof InvalidInputError);
+        assert.match(error.message, /same_as_current_key/);
+        return true;
+      },
+    );
+    assert.equal(server.getSentTx(), null, "an equal-key rotation must not submit");
+  });
+
+  it("compares keys across input formats (Keypair vs hex)", async () => {
+    const newAgent = Keypair.random();
+    const hex = Buffer.from(newAgent.rawPublicKey()).toString("hex");
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: createMockServer(adminKp.publicKey()) as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: hex,
+        pollIntervalMs: 1,
+      }),
+      InvalidInputError,
+    );
+  });
+
+  it("accepts a different replacement key and still records the public new key", async () => {
+    const newAgent = Keypair.random();
+    const currentAgent = Keypair.random();
+    const outcome = await submitRotateAgentKey({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      newAgent,
+      currentAgent: currentAgent.publicKey(),
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    assert.equal(outcome.admin.newAgent, newAgent.publicKey());
+  });
+
+  it("rejects a malformed current key with InvalidInputError", async () => {
+    const newAgent = Keypair.random();
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: createMockServer(adminKp.publicKey()) as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: "not-a-key",
+        pollIntervalMs: 1,
+      }),
+      InvalidInputError,
+    );
+  });
+});
+
+/** Polling cadence and boundaries for waitForAdminOp (issue #677). */
+describe("waitForAdminOp polling and backoff (issue #677)", () => {
+  const adminKp = Keypair.random();
+
+  async function submittedFreeze(): Promise<AdminOpOutcome> {
+    const outcome = await submitFreeze({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    return outcome as AdminOpOutcome;
+  }
+
+  function clockWithSleeps(sleeps: number[]) {
+    const clock = new FakeClock();
+    return {
+      clock,
+      wrapped: {
+        now: () => clock.now(),
+        sleep: (ms: number) => {
+          sleeps.push(ms);
+          return clock.sleep(ms);
+        },
+      },
+    };
+  }
+
+  it("confirms on the first poll without sleeping", async () => {
+    const outcome = await submittedFreeze();
+    const sleeps: number[] = [];
+    const { wrapped: tracked } = clockWithSleeps(sleeps);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2001 };
+      },
+    } as unknown as never;
+
+    const result = await waitForAdminOp(outcome, { server, clock: tracked });
+    assert.equal(result.status, "confirmed");
+    assert.equal(result.ledger, 2001);
+    assert.equal(reads, 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  it("polls every 1000ms by default and confirms after several polls", async () => {
+    const outcome = await submittedFreeze();
+    const sleeps: number[] = [];
+    const { clock, wrapped: tracked } = clockWithSleeps(sleeps);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return reads < 3
+          ? { status: rpc.Api.GetTransactionStatus.NOT_FOUND }
+          : { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2003 };
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, { server, clock: tracked });
+    await settle();
+    assert.equal(reads, 1);
+    assert.deepEqual(sleeps, [1000]);
+
+    clock.advance(999);
+    await settle();
+    assert.equal(reads, 1, "no poll before the documented 1000ms default");
+
+    clock.advance(1);
+    await settle();
+    assert.equal(reads, 2);
+    assert.deepEqual(sleeps, [1000, 1000]);
+
+    clock.advance(1000);
+    await settle();
+    const result = await pendingWait;
+    assert.equal(reads, 3);
+    assert.deepEqual(sleeps, [1000, 1000]);
+    assert.equal(result.status, "confirmed");
+    assert.equal(result.ledger, 2003);
+  });
+
+  it("reports failed from a scripted response sequence", async () => {
+    const outcome = await submittedFreeze();
+    const clock = new FakeClock();
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return reads === 1
+          ? { status: rpc.Api.GetTransactionStatus.NOT_FOUND }
+          : { status: rpc.Api.GetTransactionStatus.FAILED, ledger: 2004 };
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, { server, clock, pollIntervalMs: 100 });
+    await settle();
+    clock.advance(100);
+    const result = await pendingWait;
+    assert.equal(result.status, "failed");
+    assert.equal(result.ledger, 2004);
+    assert.equal(reads, 2);
+  });
+
+  it("returns pending at the 30000ms default timeout boundary, never confirmed", async () => {
+    const outcome = await submittedFreeze();
+    const { wrapped, clock } = clockWithSleeps([]);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+      },
+    } as unknown as never;
+
+    let settled = false;
+    const pendingWait = waitForAdminOp(outcome, { server, clock: wrapped }).then((result) => {
+      settled = true;
+      return result;
+    });
+    await settle();
+
+    for (let i = 0; i < 29; i += 1) {
+      clock.advance(1000);
+      await settle();
+    }
+    assert.equal(reads, 30, "polls at t=0 through t=29000");
+    assert.equal(settled, false, "still waiting one second before the 30000ms default");
+
+    clock.advance(1000);
+    await settle();
+    const result = await pendingWait;
+    assert.equal(result.status, "pending");
+    assert.equal(result.ledger, null);
+    assert.match(result.detail, /not confirmed within 30000ms/);
+    assert.equal(reads, 30, "no poll after the timeout boundary");
+    assert.notEqual(result.status, "confirmed");
+  });
+
+  it("returns undetermined when an RPC error lands mid-poll", async () => {
+    const outcome = await submittedFreeze();
+    const clock = new FakeClock();
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        if (reads === 1) return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+        throw new Error("rpc blip mid-poll");
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, {
+      server,
+      clock,
+      timeoutMs: 1_000,
+      pollIntervalMs: 100,
+    });
+    await settle();
+    assert.equal(reads, 1);
+    clock.advance(100);
+    const result = await pendingWait;
+    assert.equal(result.status, "undetermined");
+    assert.match(result.detail, /rpc blip mid-poll/);
+    assert.equal(reads, 2);
+  });
+});
