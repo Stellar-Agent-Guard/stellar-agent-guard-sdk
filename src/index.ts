@@ -286,6 +286,7 @@ export {
   FEE_PERCENTILES,
   STROOPS_PER_XLM,
   describeCostDecision,
+  evaluateFeeCeiling,
   exceedsCeiling,
   feeBreakdown,
   formatFee,
@@ -305,6 +306,8 @@ export type {
   CostWithDecision,
   FeeBreakdown,
   FeeBumpBreakdown,
+  FeeCeilingVerdict,
+  FeeCeilingVerdictKind,
   FeePercentile,
   FeeSource,
   FeeStatsProvider,
@@ -374,6 +377,7 @@ export {
 
 export {
   DEFAULT_AUTH_REFRESH_MARGIN_LEDGERS,
+  DEFAULT_INCLUSION_FEE_STROOPS,
   DEFAULT_WAIT_POLL_INTERVAL_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   GUARD_STORAGE_KEYS,
@@ -392,6 +396,7 @@ export {
   isStaleLedgerResourceFailure,
   isValidAgentPublicKey,
   keypairAgentSigner,
+  parseInclusionFee,
   refreshNearExpiryAuthEntries,
   toAgentSigner,
   validateAgentPublicKey,

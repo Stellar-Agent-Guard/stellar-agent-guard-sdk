@@ -7,16 +7,16 @@
 #
 #   | trigger              | relative links + anchors | external URLs          |
 #   |----------------------|--------------------------|------------------------|
-#   | pull_request (docs)  | hard fail                | not checked            |
+#   | pull_request (docs)  | hard fail                | reported, never red    |
 #   | schedule / dispatch  | hard fail                | reported, never red    |
 #
-# Why external URLs never turn the scheduled run red: they rot on other
-# people's schedules (a vendor moves a page, a host rate-limits CI). A
-# permanently red scheduled run teaches everyone to ignore it, and an
-# auto-opened issue is bot noise this repo avoids. The sweep instead lists
-# every unreachable URL in the job summary and as `::warning` annotations on
-# the run page, so a maintainer can triage it in one view. Relative links are
-# ours to keep correct, so a broken one is red on both triggers.
+# Why external URLs never turn the run red: they rot on other people's
+# schedules (a vendor moves a page, a host rate-limits CI). A permanently red
+# run teaches everyone to ignore it, and an auto-opened issue is bot noise this
+# repo avoids. The sweep instead lists every unreachable URL in the job summary
+# and as `::warning` annotations on the run page, so a maintainer can triage it
+# in one view. Relative links are ours to keep correct, so a broken one is red
+# on every trigger.
 #
 # This workflow is deliberately not the required `ci` check: it only runs when
 # docs change (or weekly), and the `ci` job stays the single merge gate.
@@ -54,7 +54,6 @@ jobs:
 
   external:
     name: external links (report only)
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

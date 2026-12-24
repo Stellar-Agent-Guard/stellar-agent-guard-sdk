@@ -15,6 +15,9 @@ as the change — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Added
 
+- `evaluateFeeCeiling()` pure helper and `FeeCeilingVerdict` / `FeeCeilingVerdictKind` types: evaluate a complete `FeeBreakdown` against a fee ceiling without network access or rerunning interceptors, distinguishing over-budget fees from blocked or undetermined policy outcomes (#309).
+- Configurable inclusion fees in cost estimates and transaction assembly: `inclusionFeeStroops` / `inclusionFee` options on `feeBreakdown()`, `CostPreCheckConfig`, `CostPreCheckOptions`, `CostPreChecker`, and `invoke()` parameters, backed by `DEFAULT_INCLUSION_FEE_STROOPS` and `parseInclusionFee()`, keeping cost estimates and assembled transaction envelopes consistent (#310).
+
 - `examples/policy-rotation.ts` and a "Rotating a policy" section in `docs/admin-incident-runbook.md`: preview, diff, approve, submit, wait and verify a policy change, with a `--dry-run` switch that submits nothing (#710).
 - `docs/runtime-support.md`: which Node.js versions are tested and which are supported; `.nvmrc` now pins the tested major (#711).
 - `isRetryable(error)` and `isFailClosed(error)`: advisory, never-throwing predicates with an exhaustive registry of every exported error class. Retryable invoke classes (stale ledger, sequence collision, min fee) and rate limits are classified explicitly; fail-closed covers `GuardUndeterminedError` and wrapped transport failures, never policy blocks. The table in `docs/troubleshooting.md` documents every class and states that the predicates do not replace narrowing the outcome kind (#478).

@@ -48,7 +48,12 @@ import {
   InvalidInputError,
   redactedErrorMessage,
 } from "./errors.ts";
-import { INCLUSION_FEE, normalizeFeeStroops, parseSimulationResourceFee } from "./tx.ts";
+import {
+  DEFAULT_INCLUSION_FEE_STROOPS,
+  normalizeFeeStroops,
+  parseInclusionFee,
+  parseSimulationResourceFee,
+} from "./tx.ts";
 import type { PreFlightDecision, PreFlightInterceptor } from "./preflight.ts";
 import type { ContractCall } from "./tx.ts";
 import type { PolicyConfig } from "./policy.ts";
@@ -562,6 +567,14 @@ export interface CostPreCheckConfig {
    * Default: off (no warning).
    */
   warnAtRatio?: number | undefined;
+  /**
+   * Configurable inclusion fee in stroops. Defaults to 100 stroops
+   * (`DEFAULT_INCLUSION_FEE_STROOPS`). Used when `feeSource` is `"fixed"` and
+   * as the fallback when an `"rpc"` quote is unusable.
+   */
+  inclusionFeeStroops?: bigint | string | number | null | undefined;
+  /** Alias for `inclusionFeeStroops`. */
+  inclusionFee?: bigint | string | number | null | undefined;
 }
 
 /** The two fee components, kept separate so they are never conflated. */
@@ -756,6 +769,14 @@ export interface CostPreCheckOptions {
    * Default: `DEFAULT_RPC_TIMEOUT_MS` (30 000 ms), applied by the interceptor.
    */
   timeoutMs?: number | undefined;
+  /**
+   * Override the inclusion fee in stroops for this check.
+   */
+  inclusionFeeStroops?: bigint | string | number | null | undefined;
+  /**
+   * Alias for `inclusionFeeStroops`.
+   */
+  inclusionFee?: bigint | string | number | null | undefined;
 }
 
 /** Per-transaction controls for `checkTransaction()`. */
@@ -788,7 +809,7 @@ export interface CostWithDecision {
  */
 export function feeBreakdown(
   resourceFeeStroops: bigint,
-  inclusionFeeStroops?: bigint,
+  inclusionFeeStroops?: bigint | string | number | null,
 ): FeeBreakdown;
 export function feeBreakdown(
   resourceFeeStroops: bigint,
@@ -797,32 +818,119 @@ export function feeBreakdown(
 ): FeeBumpBreakdown;
 export function feeBreakdown(
   resourceFeeStroops: bigint,
-  inclusionFeeStroops: bigint = BigInt(INCLUSION_FEE),
+  inclusionFeeStroops?: bigint | string | number | null,
   outerFeeStroops?: bigint,
 ): FeeBreakdown | FeeBumpBreakdown {
-  const innerFee = resourceFeeStroops + inclusionFeeStroops;
-  const inner = { resourceFeeStroops, inclusionFeeStroops, totalFeeStroops: innerFee };
-  if (outerFeeStroops === undefined) return inner;
+  if (outerFeeStroops === undefined) {
+    const inclusionFee = parseInclusionFee(inclusionFeeStroops);
+    return {
+      resourceFeeStroops,
+      inclusionFeeStroops: inclusionFee,
+      totalFeeStroops: resourceFeeStroops + inclusionFee,
+    };
+  }
 
-  if (
-    [resourceFeeStroops, inclusionFeeStroops, outerFeeStroops].some(
-      (fee) => typeof fee !== "bigint" || fee < 0n,
-    ) ||
-    (outerFeeStroops !== 0n && outerFeeStroops <= innerFee)
-  ) {
+  // The fee-bump form is strict: it takes bigints only, so a malformed amount
+  // cannot be silently coerced into a different envelope's fee.
+  const inclusionFee =
+    inclusionFeeStroops === undefined ? DEFAULT_INCLUSION_FEE_STROOPS : inclusionFeeStroops;
+  const amounts: unknown[] = [resourceFeeStroops, inclusionFee, outerFeeStroops];
+  if (amounts.some((fee) => typeof fee !== "bigint" || (fee as bigint) < 0n)) {
+    throw new TypeError(
+      "fee-bump amounts must be non-negative bigints and a positive outer fee must exceed the inner fee",
+    );
+  }
+  const resource = resourceFeeStroops;
+  const inclusion = inclusionFee as bigint;
+  const outer = outerFeeStroops;
+  const innerFee = resource + inclusion;
+  if (outer !== 0n && outer <= innerFee) {
     throw new TypeError(
       "fee-bump amounts must be non-negative bigints and a positive outer fee must exceed the inner fee",
     );
   }
 
   return {
-    ...inner,
-    outerFeeStroops,
-    bump:
-      outerFeeStroops === 0n
-        ? null
-        : { component: "outer_fee", amountStroops: outerFeeStroops - innerFee },
-    totalFeeStroops: outerFeeStroops === 0n ? innerFee : outerFeeStroops,
+    resourceFeeStroops: resource,
+    inclusionFeeStroops: inclusion,
+    totalFeeStroops: outer === 0n ? innerFee : outer,
+    outerFeeStroops: outer,
+    bump: outer === 0n ? null : { component: "outer_fee", amountStroops: outer - innerFee },
+  };
+}
+
+export type FeeCeilingVerdictKind = "within_budget" | "over_budget" | "blocked" | "undetermined";
+
+export interface FeeCeilingVerdict {
+  kind: FeeCeilingVerdictKind;
+  allowed: boolean;
+  totalFeeStroops: bigint;
+  feeCeilingStroops: bigint | null;
+  exceeded: boolean;
+}
+
+/**
+ * Pure helper that evaluates a complete `FeeBreakdown` against a fee ceiling
+ * without network access or rerunning interceptors.
+ *
+ * Distinguishes over-budget fees from blocked or undetermined policy outcomes,
+ * preserving existing `exceedsCeiling` comparison logic.
+ */
+export function evaluateFeeCeiling(
+  fees: FeeBreakdown,
+  ceilingStroops?: bigint | null | undefined,
+  options?:
+    | {
+        policyOutcome?: "admissible" | "blocked" | "undetermined" | "allowed" | undefined;
+      }
+    | "admissible"
+    | "blocked"
+    | "undetermined"
+    | "allowed",
+): FeeCeilingVerdict {
+  const policyOutcome = typeof options === "string" ? options : options?.policyOutcome;
+  const ceiling =
+    ceilingStroops === null || ceilingStroops === undefined
+      ? null
+      : validateFeeCeiling(ceilingStroops);
+
+  if (policyOutcome === "blocked") {
+    return {
+      kind: "blocked",
+      allowed: false,
+      totalFeeStroops: 0n,
+      feeCeilingStroops: ceiling,
+      exceeded: false,
+    };
+  }
+
+  if (policyOutcome === "undetermined") {
+    return {
+      kind: "undetermined",
+      allowed: false,
+      totalFeeStroops: 0n,
+      feeCeilingStroops: ceiling,
+      exceeded: false,
+    };
+  }
+
+  const exceeded = exceedsCeiling(fees.totalFeeStroops, ceiling);
+  if (exceeded) {
+    return {
+      kind: "over_budget",
+      allowed: false,
+      totalFeeStroops: fees.totalFeeStroops,
+      feeCeilingStroops: ceiling as bigint,
+      exceeded: true,
+    };
+  }
+
+  return {
+    kind: "within_budget",
+    allowed: true,
+    totalFeeStroops: fees.totalFeeStroops,
+    feeCeilingStroops: ceiling,
+    exceeded: false,
   };
 }
 
@@ -1080,6 +1188,7 @@ export class CostPreChecker {
   private readonly config: CostPreCheckConfig;
   private readonly logger: GuardLogger;
   private readonly maxFeeStroops: bigint | undefined;
+  private readonly inclusionFeeStroops: bigint;
   /** Validated configuration snapshot, or `null` when none was configured. */
   private readonly windowSnapshot: WindowSpendSnapshot | null;
   /** How far a snapshot may predate the check's ledger and still be used. */
@@ -1096,6 +1205,7 @@ export class CostPreChecker {
     // every later quote into a fabricated over-budget answer.
     this.maxFeeStroops =
       config.maxFeeStroops === undefined ? undefined : validateFeeCeiling(config.maxFeeStroops);
+    this.inclusionFeeStroops = parseInclusionFee(config.inclusionFeeStroops ?? config.inclusionFee);
     this.windowSnapshot =
       config.windowSnapshot === undefined || config.windowSnapshot === null
         ? null
@@ -1176,6 +1286,12 @@ export class CostPreChecker {
       options?.maxFeeStroops !== undefined
         ? validateFeeCeiling(options.maxFeeStroops)
         : (this.maxFeeStroops ?? null);
+    const inclusionFeeOverride =
+      options?.inclusionFeeStroops !== undefined
+        ? parseInclusionFee(options.inclusionFeeStroops)
+        : options?.inclusionFee !== undefined
+          ? parseInclusionFee(options.inclusionFee)
+          : undefined;
     // Same boundary for the window snapshot: an unusable snapshot is a
     // configuration error, checked before any RPC, and `null` explicitly
     // clears a configured snapshot for this one check.
@@ -1202,9 +1318,9 @@ export class CostPreChecker {
     // An unpriced verdict has no quote to price, so it makes no fee-stats RPC.
     const pricing =
       decision.kind === "admissible"
-        ? await this.resolveFeePricing()
+        ? await this.resolveFeePricing(inclusionFeeOverride)
         : {
-            inclusionFeeStroops: BigInt(INCLUSION_FEE),
+            inclusionFeeStroops: this.inclusionFeeStroops,
             feeSource: "fixed" as const,
             attemptedRpc: false,
           };
@@ -1399,11 +1515,18 @@ export class CostPreChecker {
    * is rejected as unusable so a failed or partial response can never price a
    * transaction at zero.
    */
-  private async resolveFeePricing(): Promise<ResolvedFeePricing> {
+  private async resolveFeePricing(override?: bigint): Promise<ResolvedFeePricing> {
+    if (override !== undefined) {
+      return {
+        inclusionFeeStroops: override,
+        feeSource: "fixed",
+        attemptedRpc: false,
+      };
+    }
     const provider = this.feeStatsProvider;
     if (this.feeSource !== "rpc" || provider === undefined) {
       return {
-        inclusionFeeStroops: BigInt(INCLUSION_FEE),
+        inclusionFeeStroops: this.inclusionFeeStroops,
         feeSource: "fixed",
         attemptedRpc: false,
       };
@@ -1435,7 +1558,7 @@ export class CostPreChecker {
       };
     } catch (error) {
       return {
-        inclusionFeeStroops: BigInt(INCLUSION_FEE),
+        inclusionFeeStroops: this.inclusionFeeStroops,
         feeSource: "fixed",
         percentile,
         attemptedRpc: true,

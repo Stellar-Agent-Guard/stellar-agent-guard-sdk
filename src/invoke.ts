@@ -69,6 +69,7 @@ import {
   isSequenceNumberFailure,
   isStaleLedgerResourceFailure,
   normalizeFeeStroops,
+  parseInclusionFee,
   parseSimulationResourceFee,
   refreshNearExpiryAuthEntries,
   signAccountAuthEntry,
@@ -591,7 +592,9 @@ export interface InvokeParams {
    */
   maxRetries?: number | undefined;
   /** Custom inclusion fee (used internally during fee-bump retries). */
-  fee?: bigint | string | undefined;
+  fee?: bigint | string | number | null | undefined;
+  /** Configurable inclusion fee in stroops for assembled transactions and dry-run estimates. */
+  inclusionFee?: bigint | string | number | null | undefined;
   /**
    * Caller-owned cancellation. When aborted, the pipeline stops at the next
    * RPC boundary and `invoke()` returns its `error` outcome carrying an
@@ -1046,7 +1049,7 @@ function resolveFeeBumpOptions(params: InvokeParams): {
     feeMultiplier: params.feeBump?.feeMultiplier ?? 2,
     initialInclusionFee:
       params.feeBump?.initialInclusionFee === undefined
-        ? BigInt(INCLUSION_FEE)
+        ? parseInclusionFee(params.inclusionFee ?? params.fee)
         : normalizeFeeStroops(
             params.feeBump.initialInclusionFee,
             "feeBump.initialInclusionFee",
@@ -2142,7 +2145,7 @@ async function invokeDryRun(
   const feesStartedAt = performance.now();
   const fees: FeeBreakdown =
     verdict === "admissible"
-      ? feeBreakdown(resourceFee)
+      ? feeBreakdown(resourceFee, params.inclusionFee ?? params.fee)
       : {
           resourceFeeStroops: 0n,
           inclusionFeeStroops: 0n,
@@ -2216,7 +2219,9 @@ async function invokePipeline(
   const enforced = await enforceCall(
     {
       ...params,
-      ...(options?.inclusionFee !== undefined ? { fee: options.inclusionFee } : {}),
+      ...(options?.inclusionFee !== undefined
+        ? { inclusionFee: options.inclusionFee, fee: options.inclusionFee }
+        : {}),
     },
     attempt,
     { deadline: options?.deadline, clock: options?.clock },
@@ -2250,7 +2255,7 @@ async function invokePipeline(
       operation: enforced.operation,
       networkPassphrase: params.networkPassphrase,
       guard: params.guardAuth?.guard ?? null,
-      ...(options?.inclusionFee !== undefined ? { inclusionFee: options.inclusionFee } : {}),
+      inclusionFee: options?.inclusionFee ?? params.inclusionFee ?? params.fee,
     });
   } catch (cause) {
     // The enforced simulation passed, so a failure to turn its result into a
@@ -2478,7 +2483,7 @@ export async function enforceCall(
       operation,
       networkPassphrase,
       guard: params.guardAuth?.guard ?? null,
-      fee: params.fee,
+      inclusionFee: params.inclusionFee ?? params.fee,
     });
     first = await withStepTiming(
       onStep,
@@ -2803,7 +2808,7 @@ export async function enforceCall(
           operation: authorized,
           networkPassphrase,
           guard: params.guardAuth?.guard ?? null,
-          fee: params.fee,
+          inclusionFee: params.inclusionFee ?? params.fee,
         });
         return { operation: authorized, response: await server.simulateTransaction(enforcingTx) };
       },
@@ -2898,11 +2903,7 @@ export async function enforceCall(
       (enforced as rpc.Api.SimulateTransactionSuccessResponse).minResourceFee,
       { stage: "simulate" },
     );
-    const inclusionFeeStroops =
-      params.fee === undefined
-        ? BigInt(INCLUSION_FEE)
-        : normalizeFeeStroops(params.fee, "fee", false);
-    const fees = feeBreakdown(resourceFeeStroops, inclusionFeeStroops);
+    const fees = feeBreakdown(resourceFeeStroops, params.inclusionFee ?? params.fee);
     if (fees.totalFeeStroops > ceiling) {
       const error = new FeeCapExceededError({
         maxFeeCap: ceiling,
