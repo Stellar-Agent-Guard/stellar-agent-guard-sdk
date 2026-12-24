@@ -102,6 +102,21 @@ async function onToolCall(call: ContractCall) {                        // 2
 
 The full, compiled version is [`examples/agent-runtime.ts`](../examples/agent-runtime.ts).
 
+### Supervising both loops
+
+[`examples/supervision.mjs`](../examples/supervision.mjs) runs the heartbeat and the telemetry listener side by side as one process. It covers the parts the loop above leaves out:
+
+- **Isolation.** When the listener has spent its retry budget, the stream is counted as failed and restarted. The heartbeat keeps its own schedule throughout.
+- **Health.** One line per interval reports beats, missed beats, failures and the listener's state.
+- **Shutdown.** SIGINT or SIGTERM stops both loops, waits at most `stopTimeoutMs` for requests in flight, and exits `0` if both finished or `1` if the bound fired.
+- **Quiet errors.** Logs name an error's class and code, never its message, because a transport error can quote an RPC URL that contains an API key.
+
+Try it without a network or secrets; its first telemetry polls fail on purpose:
+
+```bash
+node --import tsx examples/supervision.mjs --dry-run
+```
+
 ## Failure modes
 
 | Situation | What the loop does | Fail-closed? |

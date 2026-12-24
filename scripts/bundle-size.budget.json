@@ -76,14 +76,14 @@
       "name": "./fs subpath (Node-only)",
       "entryCode": "export * from '../src/fs.ts';",
       "platform": "node",
-      "rationale": "Node-only filesystem adapter and policy storage subpath. Bundled with platform=node so node:* imports remain external and are not compared against browser budgets. Re-baselined after atomic writePolicyFile and typed PolicyFileReadError reasons added 10,746 raw bytes and 3,646 gzip bytes to this subpath (measured 2026-12-22: 116,578 raw / 31,673 gzip).",
+      "rationale": "Node-only filesystem adapter and policy storage subpath. Bundled with platform=node so node:* imports remain external and are not compared against browser budgets. Re-baselined after the merged error URL-redaction changes and policy-file size cap added 11,320 raw bytes and 3,939 gzip bytes to this subpath (measured 2026-12-24: 117,152 raw / 31,966 gzip).",
       "baseline": {
-        "rawBytes": 116578,
-        "gzipBytes": 31673
+        "rawBytes": 117152,
+        "gzipBytes": 31966
       },
       "budget": {
-        "rawBytes": 128235,
-        "gzipBytes": 36423
+        "rawBytes": 128867,
+        "gzipBytes": 36760
       }
     }
   }

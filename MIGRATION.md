@@ -44,9 +44,23 @@ renamed, with the old name kept as an alias:
 | --- | --- | --- | --- |
 | `PreFlightUndeterminedError` (class extending `Error`) | `GuardUndeterminedError` (class extending `GuardError`) | Renamed; `PreFlightUndeterminedError` remains exported as an alias of the same class | **Breaking** only for code that compares `error.name === "PreFlightUndeterminedError"` or matches that string in logs: `name` is now `"GuardUndeterminedError"`. `instanceof PreFlightUndeterminedError` keeps working. |
 
-Nothing has been deprecated yet: the
-[deprecation tracking table](docs/deprecations.md#deprecation-tracking-table)
-is empty, so there is no `@deprecated` removal to handle in this upgrade.
+The SDK retains the deprecated aliases below for source compatibility. They are
+not removed by this upgrade; use their canonical replacements in new code. The
+[deprecation timeline](docs/deprecations.md#deprecation-tracking-table) records
+their release-version status and the removal policy.
+
+### PreFlightUndeterminedError to GuardUndeterminedError
+
+`PreFlightUndeterminedError` remains an alias of `GuardUndeterminedError`.
+Replace imports and references with `GuardUndeterminedError`; the migration
+details and `error.name` behavior are covered in
+[Step 3](#step-3--renamed-export-and-typed-errors).
+
+### GuardReasonName to GuardReason
+
+`GuardReasonName` remains an alias of `GuardReason`. Replace the type import
+with `GuardReason`; this is a source-compatible rename and requires no runtime
+change.
 
 ### Step 1 — Install and pin
 
@@ -588,3 +602,13 @@ counted in the new `PollResult.dropped` object. If a custom RPC omits
 `contractId` for committed events, those events will now be dropped (fail
 closed); use an RPC that reports it, or consume the diagnostic streams that
 already attribute events to the configured guard.
+
+## Migration from manual middleware (adapters)
+
+Teams that wrapped the interceptor by hand in a framework middleware can move to
+the maintained adapters. See the
+[migration section](docs/api/framework-adapters.md#migration-from-manual-middleware)
+in the framework adapters API reference for before/after examples for LangChain,
+ElizaOS, MCP and Vercel AI, the behaviour changes (error class, blocked payload,
+hook timing), and the invariants that must not change (fail-closed defaults, no
+network on mapping failure).

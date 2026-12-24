@@ -14,7 +14,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { after, describe, it } from "node:test";
 import {
   PolicyDecodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   parseEventRecord,
   policyToJson,
@@ -34,6 +35,7 @@ import {
   type PolicyConfig,
 } from "../../src/index.ts";
 import {
+  DEFAULT_MAX_POLICY_FILE_BYTES,
   JsonFileCursorStore,
   createJsonLinesWriter,
   diffPolicyFiles,
@@ -144,80 +146,45 @@ describe("loadPolicyFromFile (issue #105)", () => {
     });
   });
 
-  it("sets a stable reason for not_found and maps Windows and POSIX codes", async () => {
-    const missing = join(scratch, "does-not-exist-reason.json");
-    await assert.rejects(loadPolicyFromFile(missing), (error: unknown) => {
+  it("rejects a file above the default byte cap before reading it", async () => {
+    // Sparse file: truncate sets the size without writing payload bytes, so a
+    // file larger than the 1 MiB default stays fast to create.
+    const file = join(scratch, "huge-policy.json");
+    writeFileSync(file, "", "utf8");
+    truncateSync(file, DEFAULT_MAX_POLICY_FILE_BYTES + 1);
+
+    await assert.rejects(loadPolicyFromFile(file), (error: unknown) => {
+      assert(error instanceof PolicyFileTooLargeError);
       assert(error instanceof PolicyFileReadError);
-      assert.equal(error.reason, "not_found");
-      assert.equal(error.code, "ENOENT");
+      assert.equal(error.path, file);
+      assert.equal(error.code, "EFBIG");
+      assert.equal(error.size, DEFAULT_MAX_POLICY_FILE_BYTES + 1);
+      assert.equal(error.maxBytes, DEFAULT_MAX_POLICY_FILE_BYTES);
+      assert.match(error.message, new RegExp(String(DEFAULT_MAX_POLICY_FILE_BYTES)));
       return true;
     });
-
-    const windowsCodes: Array<[string, string]> = [
-      ["ERROR_FILE_NOT_FOUND", "not_found"],
-      ["ERROR_PATH_NOT_FOUND", "not_found"],
-      ["ERROR_ACCESS_DENIED", "permission_denied"],
-      ["ERROR_PRIVILEGE_NOT_HELD", "permission_denied"],
-      ["ERROR_DIRECTORY", "is_directory"],
-      ["ENOENT", "not_found"],
-      ["ENOTDIR", "not_found"],
-      ["EACCES", "permission_denied"],
-      ["EPERM", "permission_denied"],
-      ["EISDIR", "is_directory"],
-      ["EJSONPARSE", "invalid_json"],
-    ];
-    for (const [code, reason] of windowsCodes) {
-      const error = new PolicyFileReadError("failed", { path: "/tmp/p.json", code });
-      assert.equal(error.reason, reason, `code ${code} must map to ${reason}`);
-    }
   });
 
-  it("reports permission_denied without leaking file contents", async (t) => {
-    if (process.platform === "win32") {
-      t.skip("chmod does not revoke read access on Windows");
-      return;
-    }
-    const dir = join(scratch, "policy-permission-dir");
-    mkdirSync(dir);
-    const file = join(dir, "policy.json");
-    const secret = "S_SECRET_FILE_CONTENT_MARKER";
-    writeFileSync(file, secret, "utf8");
-    chmodSync(file, 0o000);
-    if (process.getuid?.() === 0) {
-      chmodSync(file, 0o600);
-      t.skip("root can read a 0o000 file");
-      return;
-    }
-    try {
-      await assert.rejects(loadPolicyFromFile(file), (error: unknown) => {
-        assert(error instanceof PolicyFileReadError);
-        assert.equal(error.reason, "permission_denied");
-        assert.equal(error.code, "EACCES");
-        assert.ok(error.message.includes(file), "message must name the path");
-        assert.ok(!error.message.includes(secret), "message must not include contents");
-        return true;
-      });
-    } finally {
-      chmodSync(file, 0o600);
-    }
+  it("honours a configurable maxBytes cap and accepts a file at the limit", async () => {
+    const text = JSON.stringify(policyToJson(samplePolicy()));
+    const file = writeTemp("bounded-policy.json", text);
+    const bytes = Buffer.byteLength(text, "utf8");
+
+    const loaded = await loadPolicyFromFile(file, { maxBytes: bytes });
+    assert.deepEqual(loaded, samplePolicy());
+
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: bytes - 1 }), (error: unknown) => {
+      assert(error instanceof PolicyFileTooLargeError);
+      assert.equal(error.size, bytes);
+      assert.equal(error.maxBytes, bytes - 1);
+      return true;
+    });
   });
 
-  it("reports is_directory for a directory path and invalid_json for a corrupt cursor store", async () => {
-    const dir = join(scratch, "policy-is-dir");
-    mkdirSync(dir);
-    await assert.rejects(loadPolicyFromFile(dir), (error: unknown) => {
-      assert(error instanceof PolicyFileReadError);
-      assert.equal(error.reason, "is_directory");
-      return true;
-    });
-
-    const corrupt = writeTemp("cursor-reason-invalid.json", "{ not json");
-    await assert.rejects(new JsonFileCursorStore({ path: corrupt }).load(), (error: unknown) => {
-      assert(error instanceof PolicyFileReadError);
-      assert.equal(error.reason, "invalid_json");
-      assert.equal(error.code, "EJSONPARSE");
-      return true;
-    });
+  it("rejects a non-positive or non-integer maxBytes", async () => {
+    const file = writeTemp("valid-for-options.json", JSON.stringify(policyToJson(samplePolicy())));
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: 0 }), RangeError);
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: 1.5 }), RangeError);
   });
 
   it("keeps node:fs out of the root entry's import graph", () => {

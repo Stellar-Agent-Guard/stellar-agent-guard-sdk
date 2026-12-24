@@ -23,6 +23,7 @@
  */
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Bench } from "tinybench";
 import { decodeCheckResult, decodePolicy, policyToScVal } from "../src/policy.ts";
 import { guardEventsFromDiagnostics } from "../src/telemetry.ts";
@@ -35,6 +36,8 @@ import {
 } from "../benches/fixtures.ts";
 
 export const DEFAULT_TOLERANCE_PERCENT = 50;
+export const MIN_BENCHMARK_SAMPLES = 5;
+export const SPREAD_BAND_MULTIPLIER = 2;
 const ROOT = resolve(process.cwd());
 const DOCS_PATH = resolve(ROOT, "docs/benchmarks.md");
 
@@ -44,13 +47,54 @@ export interface BenchmarkBaseline {
   medianMs: number;
 }
 
+export type ComparisonStatus =
+  | "faster"
+  | "within-tolerance"
+  | "regression"
+  | "insufficient-samples";
+
 export interface BenchmarkComparison {
   target: string;
   currentMedianMs: number;
+  spreadMs: number;
+  sampleCount: number;
   baselineMedianMs: number;
   deltaPercent: number;
-  status: "faster" | "within-tolerance" | "regression";
+  status: ComparisonStatus;
   message: string;
+}
+
+export interface ComparisonOptions {
+  spreadMs?: number;
+  sampleCount?: number;
+  minSamples?: number;
+}
+
+/**
+ * Computes median and Median Absolute Deviation (MAD) from raw sample durations.
+ */
+export function computeSampleStats(samples: readonly number[]): {
+  medianMs: number;
+  spreadMs: number;
+  sampleCount: number;
+} {
+  if (samples.length === 0) {
+    return { medianMs: 0, spreadMs: 0, sampleCount: 0 };
+  }
+  const sorted = [...samples].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
+  const deviations = sorted.map((v) => Math.abs(v - median)).sort((a, b) => a - b);
+  const devMid = Math.floor(deviations.length / 2);
+  const mad =
+    deviations.length % 2 === 0
+      ? (deviations[devMid - 1]! + deviations[devMid]!) / 2
+      : deviations[devMid]!;
+  return {
+    medianMs: Number(median.toFixed(4)),
+    spreadMs: Number(mad.toFixed(4)),
+    sampleCount: samples.length,
+  };
 }
 
 export function parseCommittedBaseline(docContent: string): Map<string, BenchmarkBaseline> {
@@ -81,44 +125,85 @@ export function evaluateComparison(
   currentMedianMs: number,
   baselineMedianMs: number,
   tolerancePercent = DEFAULT_TOLERANCE_PERCENT,
-): { deltaPercent: number; status: "faster" | "within-tolerance" | "regression"; message: string } {
+  options?: ComparisonOptions,
+): { deltaPercent: number; status: ComparisonStatus; message: string } {
+  const minSamples = options?.minSamples ?? MIN_BENCHMARK_SAMPLES;
+  const sampleCount = options?.sampleCount ?? minSamples;
+  const spreadMs = options?.spreadMs ?? 0;
+
+  if (sampleCount < minSamples) {
+    return {
+      deltaPercent: 0,
+      status: "insufficient-samples",
+      message: `⏸️ insufficient samples (n=${sampleCount} < ${minSamples}; verdict refused)`,
+    };
+  }
+
   if (baselineMedianMs <= 0) {
     return { deltaPercent: 0, status: "within-tolerance", message: "no baseline" };
   }
   const deltaPercent = Number(
     (((currentMedianMs - baselineMedianMs) / baselineMedianMs) * 100).toFixed(2),
   );
+  const deltaLabel = deltaPercent > 0 ? `+${deltaPercent}` : `${deltaPercent}`;
 
-  if (deltaPercent > tolerancePercent) {
+  const currentHalfBand = Math.max(0, spreadMs * SPREAD_BAND_MULTIPLIER);
+  const currentLow = Math.max(0, currentMedianMs - currentHalfBand);
+  const currentHigh = currentMedianMs + currentHalfBand;
+  const baselineLow = Math.max(0, baselineMedianMs * (1 - tolerancePercent / 100));
+  const baselineHigh = baselineMedianMs * (1 + tolerancePercent / 100);
+
+  if (currentLow <= baselineHigh && currentHigh >= baselineLow) {
+    if (spreadMs === 0 && deltaPercent < -10) {
+      return {
+        deltaPercent,
+        status: "faster",
+        message: `🚀 faster (${deltaPercent}%)`,
+      };
+    }
+    const reason = spreadMs > 0 ? "no regression — bands overlap" : "within tolerance";
+    return {
+      deltaPercent,
+      status: "within-tolerance",
+      message: `✅ ${reason} (${deltaLabel}%)`,
+    };
+  }
+
+  if (currentLow > baselineHigh) {
     return {
       deltaPercent,
       status: "regression",
       message: `⚠️ regression (+${deltaPercent}% > ${tolerancePercent}% tolerance)`,
     };
   }
-  if (deltaPercent < -10) {
-    return {
-      deltaPercent,
-      status: "faster",
-      message: `🚀 faster (${deltaPercent}%)`,
-    };
-  }
+
   return {
     deltaPercent,
-    status: "within-tolerance",
-    message: `✅ within tolerance (${deltaPercent > 0 ? `+${deltaPercent}` : deltaPercent}%)`,
+    status: "faster",
+    message: `🚀 faster (${deltaPercent}%)`,
   };
 }
 
-export async function runBenchmarkSuite(
-  iterations = 1000,
-): Promise<Array<{ key: string; name: string; opsPerSecond: number; medianMs: number }>> {
+export async function runBenchmarkSuite(iterations = 1000): Promise<
+  Array<{
+    key: string;
+    name: string;
+    opsPerSecond: number;
+    medianMs: number;
+    spreadMs: number;
+    sampleCount: number;
+  }>
+> {
   const policy = largePolicy();
   const encodedPolicy = policyToScVal(policy);
   const payloads = verdictPayloads();
   const events = diagnosticEvents();
 
-  const bench = new Bench({ time: iterations, name: "decode-path comparison" });
+  const bench = new Bench({
+    time: iterations,
+    iterations: MIN_BENCHMARK_SAMPLES,
+    name: "decode-path comparison",
+  });
 
   bench.add(`policyToScVal (${LARGE_POLICY_ENTRIES}-entry allowlist)`, () => {
     policyToScVal(policy);
@@ -138,7 +223,14 @@ export async function runBenchmarkSuite(
 
   await bench.run();
 
-  const results: Array<{ key: string; name: string; opsPerSecond: number; medianMs: number }> = [];
+  const results: Array<{
+    key: string;
+    name: string;
+    opsPerSecond: number;
+    medianMs: number;
+    spreadMs: number;
+    sampleCount: number;
+  }> = [];
   const keys = ["policyToScVal", "decodePolicy", "decodeCheckResult", "guardEventsFromDiagnostics"];
 
   for (let i = 0; i < bench.tasks.length; i++) {
@@ -150,6 +242,8 @@ export async function runBenchmarkSuite(
       name: task.name,
       opsPerSecond: res?.state === "completed" ? Math.round(res.throughput.mean) : 0,
       medianMs: res?.state === "completed" ? Number(res.latency.p50.toFixed(4)) : 0,
+      spreadMs: res?.state === "completed" ? Number((res.latency.mad ?? 0).toFixed(4)) : 0,
+      sampleCount: res?.state === "completed" ? res.latency.samplesCount : 0,
     });
   }
 
@@ -215,10 +309,15 @@ async function main() {
   for (const r of currentResults) {
     const baseline = baselineMap.get(r.key);
     const baselineMedian = baseline ? baseline.medianMs : 0;
-    const comp = evaluateComparison(r.medianMs, baselineMedian, DEFAULT_TOLERANCE_PERCENT);
+    const comp = evaluateComparison(r.medianMs, baselineMedian, DEFAULT_TOLERANCE_PERCENT, {
+      spreadMs: r.spreadMs,
+      sampleCount: r.sampleCount,
+    });
     comparisons.push({
       target: r.name,
       currentMedianMs: r.medianMs,
+      spreadMs: r.spreadMs,
+      sampleCount: r.sampleCount,
       baselineMedianMs: baselineMedian,
       deltaPercent: comp.deltaPercent,
       status: comp.status,
@@ -226,11 +325,15 @@ async function main() {
     });
   }
 
-  console.log("\nBenchmark comparison against committed baseline (Advisory, tolerance = 50%):");
+  console.log(
+    `\nBenchmark comparison against committed baseline (Advisory, tolerance = ${DEFAULT_TOLERANCE_PERCENT}%, min samples = ${MIN_BENCHMARK_SAMPLES}, band = median ± ${SPREAD_BAND_MULTIPLIER}×MAD):`,
+  );
   console.table(
     comparisons.map((c) => ({
       Target: c.target,
-      "Current (ms)": c.currentMedianMs,
+      "Median (ms)": c.currentMedianMs,
+      "Spread (±ms MAD)": c.spreadMs,
+      Samples: c.sampleCount,
       "Baseline (ms)": c.baselineMedianMs,
       "Delta (%)": `${c.deltaPercent > 0 ? `+${c.deltaPercent}` : c.deltaPercent}%`,
       Evaluation: c.message,
@@ -242,13 +345,13 @@ async function main() {
       const summaryMd = [
         "### ⚡ Decode-path Micro-benchmark Comparison (Issue #495)",
         "",
-        "> **Note:** Micro-benchmarks are informational and advisory. A generous 50% tolerance is used to account for shared virtualized runner noise.",
+        `> **Note:** Micro-benchmarks are informational and advisory. Minimum sample count is ${MIN_BENCHMARK_SAMPLES}; current variance band is \`median ± ${SPREAD_BAND_MULTIPLIER}×MAD\` compared against \`baseline ± ${DEFAULT_TOLERANCE_PERCENT}%\`.`,
         "",
-        "| Target | Current Median (ms) | Baseline Median (ms) | Delta | Status |",
-        "| :--- | ---: | ---: | ---: | :--- |",
+        "| Target | Median (ms) | Spread (MAD ms) | Samples | Baseline (ms) | Delta | Status |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
         ...comparisons.map(
           (c) =>
-            `| \`${c.target}\` | ${c.currentMedianMs} | ${c.baselineMedianMs} | ${c.deltaPercent > 0 ? `+${c.deltaPercent}` : c.deltaPercent}% | ${c.message} |`,
+            `| \`${c.target}\` | ${c.currentMedianMs} | ${c.spreadMs} | ${c.sampleCount} | ${c.baselineMedianMs} | ${c.deltaPercent > 0 ? `+${c.deltaPercent}` : c.deltaPercent}% | ${c.message} |`,
         ),
         "",
       ].join("\n");
@@ -262,7 +365,7 @@ async function main() {
   process.exit(0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch((err) => {
     console.error("Benchmark comparison failed:", err);
     process.exit(0); // Advisory: keep informational
