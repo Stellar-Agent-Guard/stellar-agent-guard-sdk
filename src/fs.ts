@@ -14,7 +14,12 @@
  */
 import { mkdir, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
-import { PolicyDecodeError, PolicyFileReadError, PolicyValidationError } from "./errors.ts";
+import {
+  PolicyDecodeError,
+  PolicyFileReadError,
+  PolicyFileTooLargeError,
+  PolicyValidationError,
+} from "./errors.ts";
 import { formatPolicyDiff, policyDiff, type PolicyChange } from "./policy-diff.ts";
 import { policyFromJson } from "./policy-json.ts";
 import { validateGuardPolicy, type GuardPolicy, type PolicyFailure } from "./policy.ts";
@@ -27,12 +32,25 @@ import {
 
 export { formatPolicyDiff } from "./policy-diff.ts";
 
+/**
+ * Default maximum byte size for a policy file read by {@link loadPolicyFromFile}:
+ * 1 MiB. Generous for a real policy (even a full recipient list is a few
+ * kilobytes) and small enough that a hostile path cannot exhaust memory.
+ */
+export const DEFAULT_MAX_POLICY_FILE_BYTES = 1_048_576;
+
 /** Options for {@link loadPolicyFromFile}; the same knobs as `validateGuardPolicy`. */
 export interface LoadPolicyFromFileOptions {
   /** Guard contract address, enabling the SPEC §8 self-reference rules. */
   guardAddress?: string;
   /** Maximum allowed recipient entries (default: 256 per SPEC §8). */
   maxRecipientEntries?: number;
+  /**
+   * Maximum policy file size in bytes (default: {@link DEFAULT_MAX_POLICY_FILE_BYTES}).
+   * A file above the limit is rejected with {@link PolicyFileTooLargeError}
+   * before its contents are read.
+   */
+  maxBytes?: number;
 }
 
 /** Options for {@link diffPolicyFiles}. */
@@ -84,6 +102,14 @@ async function loadSidePolicy(
   try {
     return await loadPolicyFromFile(filePath, options);
   } catch (error) {
+    if (error instanceof PolicyFileTooLargeError) {
+      throw new PolicyFileTooLargeError({
+        path: error.path,
+        size: error.size,
+        maxBytes: error.maxBytes,
+        cause: error.cause ?? error,
+      });
+    }
     if (error instanceof PolicyFileReadError) {
       throw new PolicyFileReadError(`${side} policy file '${filePath}': ${error.message}`, {
         path: error.path,
@@ -129,15 +155,37 @@ export async function loadPolicyFromFile(
   filePath: string,
   options: LoadPolicyFromFileOptions = {},
 ): Promise<GuardPolicy> {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_POLICY_FILE_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new RangeError(`maxBytes must be a positive integer (received ${String(maxBytes)})`);
+  }
+
   let text: string;
+  let handle: FileHandle;
   try {
-    text = await readFile(filePath, "utf8");
+    handle = await open(filePath, "r");
   } catch (error) {
     const code = errnoCode(error);
     throw new PolicyFileReadError(
       `cannot read policy file '${filePath}'${code === null ? "" : ` (${code})`}`,
       { path: filePath, code, cause: error },
     );
+  }
+  try {
+    const { size } = await handle.stat();
+    if (size > maxBytes) {
+      throw new PolicyFileTooLargeError({ path: filePath, size, maxBytes });
+    }
+    text = await handle.readFile({ encoding: "utf8" });
+  } catch (error) {
+    if (error instanceof PolicyFileTooLargeError) throw error;
+    const code = errnoCode(error);
+    throw new PolicyFileReadError(
+      `cannot read policy file '${filePath}'${code === null ? "" : ` (${code})`}`,
+      { path: filePath, code, cause: error },
+    );
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 
   // `policyFromJson` parses and shape-checks without any filesystem I/O. It

@@ -13,6 +13,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +22,7 @@ import { after, describe, it } from "node:test";
 import {
   PolicyDecodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   parseEventRecord,
   policyToJson,
@@ -32,6 +34,7 @@ import {
   type PolicyConfig,
 } from "../../src/index.ts";
 import {
+  DEFAULT_MAX_POLICY_FILE_BYTES,
   JsonFileCursorStore,
   createJsonLinesWriter,
   diffPolicyFiles,
@@ -139,6 +142,47 @@ describe("loadPolicyFromFile (issue #105)", () => {
       assert.match(error.message, /2 failure\(s\)/);
       return true;
     });
+  });
+
+  it("rejects a file above the default byte cap before reading it", async () => {
+    // Sparse file: truncate sets the size without writing payload bytes, so a
+    // file larger than the 1 MiB default stays fast to create.
+    const file = join(scratch, "huge-policy.json");
+    writeFileSync(file, "", "utf8");
+    truncateSync(file, DEFAULT_MAX_POLICY_FILE_BYTES + 1);
+
+    await assert.rejects(loadPolicyFromFile(file), (error: unknown) => {
+      assert(error instanceof PolicyFileTooLargeError);
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.path, file);
+      assert.equal(error.code, "EFBIG");
+      assert.equal(error.size, DEFAULT_MAX_POLICY_FILE_BYTES + 1);
+      assert.equal(error.maxBytes, DEFAULT_MAX_POLICY_FILE_BYTES);
+      assert.match(error.message, new RegExp(String(DEFAULT_MAX_POLICY_FILE_BYTES)));
+      return true;
+    });
+  });
+
+  it("honours a configurable maxBytes cap and accepts a file at the limit", async () => {
+    const text = JSON.stringify(policyToJson(samplePolicy()));
+    const file = writeTemp("bounded-policy.json", text);
+    const bytes = Buffer.byteLength(text, "utf8");
+
+    const loaded = await loadPolicyFromFile(file, { maxBytes: bytes });
+    assert.deepEqual(loaded, samplePolicy());
+
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: bytes - 1 }), (error: unknown) => {
+      assert(error instanceof PolicyFileTooLargeError);
+      assert.equal(error.size, bytes);
+      assert.equal(error.maxBytes, bytes - 1);
+      return true;
+    });
+  });
+
+  it("rejects a non-positive or non-integer maxBytes", async () => {
+    const file = writeTemp("valid-for-options.json", JSON.stringify(policyToJson(samplePolicy())));
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: 0 }), RangeError);
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: 1.5 }), RangeError);
   });
 
   it("keeps node:fs out of the root entry's import graph", () => {

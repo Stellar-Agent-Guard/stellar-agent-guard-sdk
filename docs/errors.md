@@ -79,6 +79,35 @@ to use the same module instance and you want the concrete subclass check.
 - **Adapter or telemetry setup problem?** `AdapterMappingError`,
   `AdapterConfigError`, `ConcurrentTelemetryStreamError`.
 
+## Error codes
+
+The frozen `GUARD_ERROR_CODES` tuple is exported from the package root and
+types `GuardErrorCode`. Every fixed string `code` or `kind` on an SDK error is a
+member, and this table is checked against the tuple in
+`tests/unit/errors.test.ts`.
+
+| Code | Used by | Meaning |
+| --- | --- | --- |
+| `signer_timeout` | `SignerTimeoutError.code` | The agent signer did not produce a signature within its bound. |
+| `fee_cap_exceeded` | `FeeCapExceededError.code` | The simulated fee would exceed the caller's `maxFeeCap`. |
+| `rate_limited` | `RateLimitedError.kind` | The RPC kept answering HTTP 429 after bounded retries. |
+| `telemetry.concurrent_stream` | `ConcurrentTelemetryStreamError.code` | A second telemetry stream was started on a listener that already has one. |
+| `timeout` | `RpcTimeoutError.kind` | An RPC call was aborted or exceeded its timeout. |
+| `dry_run` | `HeartbeatDryRunError.kind` | A heartbeat ran as a dry run and was never submitted. |
+| `error` | `BroadcastError.kind`, `InvokeRetryError.kind` | A result-oriented failure outcome. |
+
+`PolicyFileReadError.code` is the platform errno string (`ENOENT`, `EACCES`,
+`EISDIR`, `EFBIG`) or `null`, not an SDK error code.
+
+## User-facing messages
+
+`toUserMessage(error)` returns `{ message, nextStep, originalMessage }`: one
+short sentence and one next step for an agent's end user, plus the original
+technical message for logs and support. The reason text comes from the same
+mapping as `explainReason()` (`reasonMessagesEn`). The user-facing fields never
+include addresses, hashes or stack traces, and unknown errors fall back to a
+generic sentence. See [troubleshooting](troubleshooting.md#error-classes).
+
 ## Error classes
 
 ### `GuardError`
@@ -176,6 +205,12 @@ to use the same module instance and you want the concrete subclass check.
 | Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
 | --- | --- | --- | --- | --- | --- |
 | `PolicyFileReadError` | Filesystem read | A policy file could not be read. Fields: `path`, `code` (`ENOENT`, `EACCES`, `EISDIR`, or `null`), `cause`. | No | N/A — parsing never starts | Check the path and permissions; branch on `code`, not the message. |
+
+### `PolicyFileTooLargeError`
+
+| Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
+| --- | --- | --- | --- | --- | --- |
+| `PolicyFileTooLargeError` | Filesystem read | A policy file exceeded the configured byte cap before its contents were read. Fields: `path`, `code = "EFBIG"`, `size`, `maxBytes`, `cause`; extends `PolicyFileReadError`. | No | N/A — parsing never starts | Use a smaller policy file, or pass a larger `maxBytes` (default 1 MiB) to `loadPolicyFromFile()`. |
 
 ### `PolicyValidationError`
 

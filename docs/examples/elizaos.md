@@ -106,3 +106,17 @@ validate() => false (action excluded from candidate pool)
 ## Fail-Closed Undetermined Path
 
 If pre-flight simulation encounters an RPC error, connection failure, or undetermined status, `createGuardValidator` fails closed by returning `false`. The action is filtered out of the execution set, guaranteeing that unverified transactions are never executed.
+
+## Policy Status Provider Example
+
+An agent also benefits from a provider that reports the current pause state and policy fingerprint before acting. The example in [`examples/elizaos.ts`](../../examples/elizaos.ts) (`createPolicyStatusProvider()` / `getElizaPolicyStatus()`) uses only documented public SDK reads — `readGuardStatus()`, `fetchGuardPolicyAndWindow()` and `policyHash()` — and adds no dependency. It never puts an address or full policy contents into the agent context; the provider returns a short context line and boolean/string values such as `paused` and `policyFingerprint`.
+
+```ts no-check: fragment expects server, guard and source from the surrounding example
+import { createPolicyStatusProvider } from "stellar-agent-guard-sdk";
+
+const provider = createPolicyStatusProvider({ server, guard, source });
+const context = await provider.get(runtime, message);
+// { text: "Guard policy status: paused=true, ...", values: { paused: "true", ... } }
+```
+
+This is an optional pattern; it does not change the adapter itself and is type-checked by `tests/unit/examples.test.ts`.

@@ -20,7 +20,7 @@ npm install stellar-agent-guard-sdk
 ## Installing from Source
 
 ```bash
-git clone https://github.com/aigbagbobila/stellar-agent-guard-sdk.git
+git clone https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk.git
 cd stellar-agent-guard-sdk
 npm ci
 npm run build
