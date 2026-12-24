@@ -473,6 +473,8 @@
     "JsonLinesWriterOptions": "interface",
     "loadPolicyFromFile": "function",
     "LoadPolicyFromFileOptions": "interface",
-    "PolicyFilesDiffResult": "interface"
+    "PolicyFilesDiffResult": "interface",
+    "writePolicyFile": "function",
+    "WritePolicyFileOptions": "interface"
   }
 }
