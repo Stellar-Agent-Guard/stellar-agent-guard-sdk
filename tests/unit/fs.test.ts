@@ -188,6 +188,82 @@ describe("loadPolicyFromFile (issue #105)", () => {
     await assert.rejects(loadPolicyFromFile(file, { maxBytes: 1.5 }), RangeError);
   });
 
+  it("sets a stable reason for not_found and maps Windows and POSIX codes", async () => {
+    const missing = join(scratch, "does-not-exist-reason.json");
+    await assert.rejects(loadPolicyFromFile(missing), (error: unknown) => {
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.reason, "not_found");
+      assert.equal(error.code, "ENOENT");
+      return true;
+    });
+
+    const windowsCodes: Array<[string, string]> = [
+      ["ERROR_FILE_NOT_FOUND", "not_found"],
+      ["ERROR_PATH_NOT_FOUND", "not_found"],
+      ["ERROR_ACCESS_DENIED", "permission_denied"],
+      ["ERROR_PRIVILEGE_NOT_HELD", "permission_denied"],
+      ["ERROR_DIRECTORY", "is_directory"],
+      ["ENOENT", "not_found"],
+      ["ENOTDIR", "not_found"],
+      ["EACCES", "permission_denied"],
+      ["EPERM", "permission_denied"],
+      ["EISDIR", "is_directory"],
+      ["EJSONPARSE", "invalid_json"],
+    ];
+    for (const [code, reason] of windowsCodes) {
+      const error = new PolicyFileReadError("failed", { path: "/tmp/p.json", code });
+      assert.equal(error.reason, reason, `code ${code} must map to ${reason}`);
+    }
+  });
+
+  it("reports permission_denied without leaking file contents", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("chmod does not revoke read access on Windows");
+      return;
+    }
+    const dir = join(scratch, "policy-permission-dir");
+    mkdirSync(dir);
+    const file = join(dir, "policy.json");
+    const secret = "S_SECRET_FILE_CONTENT_MARKER";
+    writeFileSync(file, secret, "utf8");
+    chmodSync(file, 0o000);
+    if (process.getuid?.() === 0) {
+      chmodSync(file, 0o600);
+      t.skip("root can read a 0o000 file");
+      return;
+    }
+    try {
+      await assert.rejects(loadPolicyFromFile(file), (error: unknown) => {
+        assert(error instanceof PolicyFileReadError);
+        assert.equal(error.reason, "permission_denied");
+        assert.equal(error.code, "EACCES");
+        assert.ok(error.message.includes(file), "message must name the path");
+        assert.ok(!error.message.includes(secret), "message must not include contents");
+        return true;
+      });
+    } finally {
+      chmodSync(file, 0o600);
+    }
+  });
+
+  it("reports is_directory for a directory path and invalid_json for a corrupt cursor store", async () => {
+    const dir = join(scratch, "policy-is-dir");
+    mkdirSync(dir);
+    await assert.rejects(loadPolicyFromFile(dir), (error: unknown) => {
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.reason, "is_directory");
+      return true;
+    });
+
+    const corrupt = writeTemp("cursor-reason-invalid.json", "{ not json");
+    await assert.rejects(new JsonFileCursorStore({ path: corrupt }).load(), (error: unknown) => {
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.reason, "invalid_json");
+      assert.equal(error.code, "EJSONPARSE");
+      return true;
+    });
+  });
+
   it("keeps node:fs out of the root entry's import graph", () => {
     const rootEntry = readFileSync(resolve(process.cwd(), "src/index.ts"), "utf8");
 

@@ -80,6 +80,31 @@ to use the same module instance and you want the concrete subclass check.
 - **Adapter or telemetry setup problem?** `AdapterMappingError`,
   `AdapterConfigError`, `ConcurrentTelemetryStreamError`.
 
+## Broadcast failure result codes
+
+A failed broadcast carries a transaction result code and, for a contract
+failure, an operation code in `BroadcastError.failure.resultCode` (for example
+`result=txInsufficientFee` or `invokeHostFunctionResult=trap`). The SDK checks
+the failure in this order: a guard refusal in the diagnostic events, then
+minimum fee, then stale-ledger resource limit, then sequence number. Use the
+predicates below to get the same classification in your own code.
+
+The code-level API is `isRetryable(error)` and `isFailClosed(error)` (exported
+from the package root). `isRetryable()` returns `true` for a `BroadcastError` or
+`InvokeRetryError` only when `retry.terminalFailure` (or `retryable`) is one of
+the retry classes in this table. `isFailClosed()` is `false` for every
+`BroadcastError`, including unclassified ones, because a failed broadcast is an
+`error` outcome rather than an approval: branch on `outcome.kind` and
+`failure.resultCode`, and never resubmit without checking `transactionHash`.
+
+| Result code or message pattern | Classifier | Retry class | Disposition |
+| --- | --- | --- | --- |
+| `result=txInsufficientFee`, `txInsufficientFee`, `tx_insufficient_fee`, `tx too cheap`, `tx_too_cheap`, `minimum fee` | `isMinimumFeeBroadcastFailure()` | `min_fee` | **Retryable** — `invoke()` re-prices and retries within its budget; after exhaustion `isRetryable()` is `true` when `retry.terminalFailure === "min_fee"`. |
+| `scecExceededLimit`, `exceeds amount specified`, `insufficient_refundable_fee`, `insufficient refundable fee` | `isStaleLedgerResourceFailure()` | `stale_ledger_resource_limit` | **Retryable** — the write size used a stale ledger snapshot; `invoke()` re-simulates and retries. |
+| `tx_bad_seq`, `bad_seq`, `sequence number too low`, `sequence mismatch` | `isSequenceNumberFailure()` | `sequence_number_collision` | **Retryable** — another broadcaster used the sequence; `invoke()` refreshes it and retries. |
+| `event_auth_checked` blocked diagnostic (any result code) | `reasonFromDiagnosticEvents()` | none | **Guard refused** — the outcome is `kind: "blocked"` with `charged: true`; `isRetryable()` is `false`. Fix the policy, call or account state. |
+| Any other code (unclassified, for example `result=txFailed` or `invokeHostFunctionResult=trap` with no blocked diagnostic) | none | none | **Fail-closed** — the outcome is `kind: "error"` with `BroadcastError`, never retried; inspect `failure`, `diagnosticEvents` and `transactionHash`. |
+
 ## Error codes
 
 The frozen `GUARD_ERROR_CODES` tuple is exported from the package root and
