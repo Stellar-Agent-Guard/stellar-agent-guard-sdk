@@ -125,6 +125,9 @@ it becomes the fail-closed `undetermined` verdict with a `GuardError` whose
 not already classified the failure). The verdict is never upgraded to
 `admissible`.
 
+For an end-to-end service that maps each decision to an HTTP status, see the
+[HTTP service example](../examples/http-service.md).
+
 ### `warmCache(calls: ContractCall[], options?): Promise<WarmCacheSummary>`
 
 Runs each call through the same `check()` path to populate the opt-in cache

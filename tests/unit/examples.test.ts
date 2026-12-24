@@ -4,12 +4,19 @@
  * Ensures no dead code in documentation/examples, matching evidence culture.
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runLangChainExample } from "../../examples/langchain.ts";
 import { runElizaOSExample } from "../../examples/elizaos.ts";
 import { runMcpExample } from "../../examples/mcp.ts";
 import { runVercelAiExample } from "../../examples/vercelai.ts";
 import { GuardBlockedError } from "../../src/reasons.ts";
+import { spawnFile } from "./spawn-file.ts";
 
 describe("runnable framework adapter examples", () => {
   it("executes LangChain middleware example with allowed and blocked runs", async () => {
@@ -116,5 +123,277 @@ describe("runnable framework adapter examples", () => {
     assert.equal(res.decisionsObserved.length, 2);
     assert.equal(res.decisionsObserved[0]!.kind, "admissible");
     assert.equal(res.decisionsObserved[1]!.kind, "blocked");
+  });
+});
+
+/** A `.mjs` example's path, for a child process and for a dynamic import. */
+function exampleUrl(name: string): URL {
+  return new URL(`../../examples/${name}`, import.meta.url);
+}
+
+describe("HTTP service example (issue #708)", () => {
+  const RECIPIENT = "GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH";
+  const GUARD = "CAPADGEK457RHKN4RYVUMDJTFHDSG7R5HREQONKLYK7MFKC5WFENPP44";
+  const TOKEN = "CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB";
+  const VALID = JSON.stringify({ to: RECIPIENT, amount: "73912" });
+
+  /** Serve the example with a stubbed verdict and send it one request. */
+  async function request(
+    check: () => Promise<unknown>,
+    init: { method?: string; path?: string; body?: string } = {},
+  ) {
+    const { createService } = (await import(exampleUrl("http-service.mjs").href)) as {
+      createService: (options: Record<string, unknown>) => Server;
+    };
+    let checks = 0;
+    const logs: string[] = [];
+    const record = (message: string, meta?: unknown) =>
+      void logs.push(`${message} ${JSON.stringify(meta)}`);
+    const server = createService({
+      interceptor: {
+        check: () => {
+          checks += 1;
+          return check();
+        },
+      },
+      guard: GUARD,
+      token: TOKEN,
+      logger: { debug: record, info: record, warn: record, error: record },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const method = init.method ?? "POST";
+      const response = await fetch(`http://127.0.0.1:${port}${init.path ?? "/check"}`, {
+        method,
+        ...(method === "GET" ? {} : { body: init.body ?? VALID }),
+      });
+      const body = (await response.json()) as Record<string, unknown>;
+      return { status: response.status, body, checks, logs: logs.join("\n") };
+    } finally {
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    }
+  }
+
+  it("parses as JavaScript", async () => {
+    const path = fileURLToPath(exampleUrl("http-service.mjs"));
+    const result = await spawnFile(process.execPath, ["--check", path]);
+    assert.equal(result.code, 0, result.stderr);
+  });
+
+  it("answers 200 only for an admissible verdict", async () => {
+    const res = await request(async () => ({ kind: "admissible" }));
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { verdict: "admissible" });
+  });
+
+  it("answers 403 with the reason for a block", async () => {
+    const res = await request(async () => ({
+      kind: "blocked",
+      reason: "per_tx_cap_exceeded",
+      explanation: "over the cap",
+    }));
+    assert.equal(res.status, 403);
+    assert.deepEqual(res.body, {
+      verdict: "blocked",
+      reason: "per_tx_cap_exceeded",
+      explanation: "over the cap",
+    });
+  });
+
+  it("answers 503 for an undetermined verdict or a throw, without the detail", async () => {
+    const detail = "https://rpc.example/v1/key unreachable";
+    for (const check of [
+      async () => ({ kind: "undetermined", detail }),
+      async () => {
+        throw new Error(detail);
+      },
+    ]) {
+      const res = await request(check);
+      assert.equal(res.status, 503);
+      assert.equal(res.body.verdict, "undetermined");
+      assert.doesNotMatch(JSON.stringify(res.body) + res.logs, /rpc\.example/);
+    }
+  });
+
+  it("answers 400 for an invalid body and never consults the guard", async () => {
+    const invalid = [
+      "",
+      "{not json",
+      "null",
+      "[]",
+      "{}",
+      JSON.stringify({ to: "GNOTANADDRESS", amount: "1" }),
+      JSON.stringify({ to: RECIPIENT }),
+      JSON.stringify({ to: RECIPIENT, amount: 1 }),
+      JSON.stringify({ to: RECIPIENT, amount: "0" }),
+      JSON.stringify({ to: RECIPIENT, amount: "-1" }),
+      JSON.stringify({ to: RECIPIENT, amount: "1.5" }),
+      JSON.stringify({ to: RECIPIENT, amount: (2n ** 127n).toString() }),
+      JSON.stringify({ to: RECIPIENT, amount: "1", padding: "x".repeat(8_192) }),
+    ];
+    for (const body of invalid) {
+      const res = await request(async () => ({ kind: "admissible" }), { body });
+      assert.equal(res.status, 400, body.slice(0, 80));
+      assert.equal(res.body.verdict, "invalid");
+      assert.equal(res.checks, 0);
+    }
+  });
+
+  it("answers 404 and 405 outside POST /check", async () => {
+    const admissible = async () => ({ kind: "admissible" });
+    assert.equal((await request(admissible, { path: "/other" })).status, 404);
+    assert.equal((await request(admissible, { method: "GET" })).status, 405);
+  });
+
+  it("logs the outcome but nothing from the body", async () => {
+    const res = await request(async () => ({ kind: "admissible" }));
+    assert.match(res.logs, /admissible/);
+    assert.doesNotMatch(res.logs, new RegExp(`${RECIPIENT}|73912`));
+  });
+
+  it("takes the policy path from the environment only", async () => {
+    const { readConfig, createServiceFromEnv } = (await import(
+      exampleUrl("http-service.mjs").href
+    )) as {
+      readConfig: (env: Record<string, string>) => { policyPath: string };
+      createServiceFromEnv: (env: Record<string, string>) => Promise<unknown>;
+    };
+    const env = {
+      STELLAR_GUARD: GUARD,
+      STELLAR_TOKEN: TOKEN,
+      PHASE2_AGENT_SECRET: "unused",
+      PHASE2_ADMIN_SECRET: "unused",
+    };
+    assert.throws(() => readConfig(env), /GUARD_POLICY_PATH/);
+    const configured = { ...env, GUARD_POLICY_PATH: "/nonexistent/policy.json" };
+    assert.equal(readConfig(configured).policyPath, "/nonexistent/policy.json");
+    // An unreadable policy stops startup; the service never listens without one.
+    await assert.rejects(createServiceFromEnv(configured), { name: "PolicyFileReadError" });
+  });
+});
+
+describe("supervision example (issue #709)", () => {
+  interface Supervisor {
+    health: () => { beats: number; telemetryFailures: number; events: number };
+    stop: () => Promise<{ heartbeat: string; telemetry: string }>;
+  }
+  interface SupervisionModule {
+    dryRunOptions: (options?: { failedPolls?: number }) => Record<string, unknown>;
+    startSupervision: (options: Record<string, unknown>) => Promise<Supervisor>;
+    stopOnSignals: (supervisor: Supervisor, target: unknown) => void;
+    describeError: (error: unknown) => string;
+  }
+  const load = async () =>
+    (await import(exampleUrl("supervision.mjs").href)) as unknown as SupervisionModule;
+
+  async function until(condition: () => boolean, label: string): Promise<void> {
+    const deadline = Date.now() + 15_000;
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, `timed out waiting for ${label}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  it("keeps beating while every telemetry poll fails, and never logs a URL", async () => {
+    const example = await load();
+    const lines: string[] = [];
+    const dry = example.dryRunOptions({ failedPolls: Infinity });
+    const supervisor = await example.startSupervision({
+      ...dry,
+      heartbeat: { ...(dry.heartbeat as object), intervalMs: 50 },
+      pollIntervalMs: 1,
+      telemetryRestartMs: 1,
+      healthIntervalMs: 20,
+      log: (line: string) => lines.push(line),
+    });
+    try {
+      await until(() => supervisor.health().telemetryFailures >= 2, "telemetry to fail twice");
+      const before = supervisor.health().beats;
+      await until(() => supervisor.health().beats > before, "a beat after the failures");
+      await until(() => lines.some((line) => line.startsWith("health:")), "a health line");
+    } finally {
+      assert.deepEqual(await supervisor.stop(), { heartbeat: "completed", telemetry: "completed" });
+    }
+    const output = lines.join("\n");
+    assert.match(output, /telemetry failed: Error; the heartbeat is unaffected/);
+    assert.doesNotMatch(output, /https?:|not-a-real-key/);
+    const { beats } = supervisor.health();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(supervisor.health().beats, beats, "no beat after stop()");
+  });
+
+  it("SIGINT stops within the bound even when neither loop ever settles", async () => {
+    const example = await load();
+    const never = new Promise<never>(() => {});
+    const dry = example.dryRunOptions();
+    const supervisor = await example.startSupervision({
+      ...dry,
+      heartbeat: { ...(dry.heartbeat as object), submit: () => never },
+      listener: {
+        watchAll: () => ({ [Symbol.asyncIterator]: () => ({ next: () => never }) }),
+        health: () => ({ state: "running" }),
+      },
+      stopTimeoutMs: 100,
+      log: () => {},
+    });
+    const target = Object.assign(new EventEmitter(), { exit: (_code: number) => {} });
+    const exited = new Promise<number>((resolve) => {
+      target.exit = resolve;
+    });
+    example.stopOnSignals(supervisor, target);
+    const startedAt = Date.now();
+    target.emit("SIGINT");
+    assert.equal(await exited, 1, "an unclean stop exits 1");
+    assert.ok(Date.now() - startedAt < 5_000);
+    assert.deepEqual(await supervisor.stop(), { heartbeat: "timeout", telemetry: "timeout" });
+  });
+
+  it("reduces an error to its name and code", async () => {
+    const { describeError } = await load();
+    const secret = "https://rpc.example/v1/key";
+    assert.equal(describeError(new TypeError(secret)), "TypeError");
+    assert.equal(
+      describeError(Object.assign(new Error(secret), { code: "ECONNRESET" })),
+      "Error (ECONNRESET)",
+    );
+    assert.equal(describeError(Object.assign(new Error(), { code: secret })), "Error");
+    assert.equal(describeError(secret), "string");
+  });
+
+  // Windows has no catchable SIGINT for a child process: kill() just ends it.
+  it(
+    "runs in dry mode and exits cleanly on a real SIGINT",
+    { skip: process.platform === "win32", timeout: 30_000 },
+    async () => {
+      const path = fileURLToPath(exampleUrl("supervision.mjs"));
+      const child = spawn(process.execPath, ["--import", "tsx", path, "--dry-run"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      const closed = new Promise<number | null>((resolve) => child.on("close", resolve));
+      const collect = (chunk: Buffer) => {
+        const waiting = !output.includes("health:");
+        output += chunk.toString("utf8");
+        if (waiting && output.includes("health:")) child.kill("SIGINT");
+      };
+      child.stdout.on("data", collect);
+      child.stderr.on("data", collect);
+      try {
+        assert.equal(await closed, 0, output);
+      } finally {
+        child.kill("SIGKILL");
+      }
+      assert.match(output, /stopped: .*"heartbeat":"completed","telemetry":"completed"/);
+      assert.doesNotMatch(output, /https?:|not-a-real-key/);
+    },
+  );
+
+  it("is linked from the agent runtime guide", () => {
+    const guide = readFileSync(new URL("../../docs/agent-runtime.md", import.meta.url), "utf8");
+    assert.match(guide, /\]\(\.\.\/examples\/supervision\.mjs\)/);
   });
 });

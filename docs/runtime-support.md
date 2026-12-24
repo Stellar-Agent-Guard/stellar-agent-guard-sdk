@@ -50,6 +50,18 @@ the published file set, the export-map resolution, and the shipped declarations.
 A source-tree type-check cannot see a missing or mis-pathed declaration in the
 published package.
 
+## Node.js: tested versus supported
+
+| Status | Node.js version | What it means |
+| --- | --- | --- |
+| Tested | `24` | Every workflow in `.github/workflows/` and `.nvmrc` use this major. All gates run on it for each pull request. |
+| Supported | `>=24` | The `engines.node` range. A bug on any version in it is a bug here, but majors other than the tested one are not run in CI, so a break there can go unnoticed until it is reported. |
+
+A version bump must keep the two consistent:
+`tests/unit/node-version-parity.test.ts` fails when `.nvmrc` or a workflow names a
+version outside `engines.node`, or when the `Tested` row names a major that they
+do not.
+
 ## Unsupported, stated plainly
 
 - **No CJS build.** `require(...)` is not supported. Use `await import(...)`.
@@ -80,9 +92,10 @@ changes.
 
 ### Node.js upgrade (for example 24 → 26)
 
-1. Bump `engines.node` in `package.json` and the `node-version` in every
-   `.github/workflows/*.yml` job.
-2. Raise the minimum in the `Node.js >=24` rows of this table.
+1. Bump `engines.node` in `package.json`, `.nvmrc`, and the `node-version` in
+   every `.github/workflows/*.yml` job.
+2. Raise the minimum in the `Node.js >=24` rows of this table, and update the
+   [tested versus supported](#nodejs-tested-versus-supported) table.
 3. Run the full offline gates locally on the new major: `npm run typecheck`,
    `npm run lint`, `npm test`, `npm run test:browser`, `npm run test:pack`.
 4. Drop the old major from the table only after it is no longer the CI runtime;

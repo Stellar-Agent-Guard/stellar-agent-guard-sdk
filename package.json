@@ -82,7 +82,7 @@
     "test:integration": "node --import tsx scripts/run-tests.ts integration",
     "test:all": "node --import tsx scripts/run-tests.ts all",
     "test:coverage": "node --import tsx scripts/run-tests.ts all --coverage",
-    "test:coverage:floor": "c8 --check-coverage --include=src/preflight.ts --include=src/policy.ts --include=src/invoke.ts node --import tsx scripts/run-tests.ts unit",
+    "test:coverage:floor": "c8 --check-coverage --include=src/preflight.ts --include=src/policy.ts --include=src/invoke.ts --include=src/telemetry.ts node --import tsx scripts/run-tests.ts unit",
     "test:mutation": "node --import tsx scripts/mutation-test.ts",
     "test:mutation:list": "node --import tsx scripts/mutation-test.ts --list",
     "test:exports": "node --import tsx scripts/check-export-map.ts",

@@ -4,6 +4,24 @@ The Stellar Agent Guard SDK exposes the following public surface. For the narrat
 
 > **0.x API Policy & Deprecations:** During `0.x`, this package adheres to an **additive-only within minor** policy (`0.1.x` releases are additive and fixes only; breaking changes and deprecation removals occur only at minor boundaries like `0.2.0`). For full policy details, deprecation mechanics, and the tracking table, see [`deprecations.md`](deprecations.md). Release process and versioning checklist: [`releasing.md`](releasing.md).
 
+### Public API surface snapshot (issue #718)
+
+Every runtime export and exported type from `.` (`src/index.ts`) and `./fs` (`src/fs.ts`) is pinned with its kind (`class`, `function`, `value`, `enum`, `interface`, `type`) in [`tests/unit/__snapshots__/public-api-surface.json`](../tests/unit/__snapshots__/public-api-surface.json) and enforced by [`tests/unit/exports.test.ts`](../tests/unit/exports.test.ts). Any added, removed, or renamed export fails `npm test` until the snapshot is updated in the same PR so the change appears as a reviewable diff.
+
+To update the snapshot for an intentional public API change (or break at a minor boundary):
+
+```bash
+UPDATE_API_SNAPSHOT=1 node --import tsx --test tests/unit/exports.test.ts
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:UPDATE_API_SNAPSHOT="1"; node --import tsx --test tests/unit/exports.test.ts; Remove-Item Env:UPDATE_API_SNAPSHOT
+```
+
+Then review `git diff tests/unit/__snapshots__/public-api-surface.json` and commit the updated snapshot alongside the change.
+
 ### Policy JSON & schema validation
 
 - `policyToJson(policy)` / `policyFromJson(input)` (aliases `encodePolicyJson` / `decodePolicyJson`) and `POLICY_JSON_VERSION` — lossless JSON representation of a `PolicyConfig` with decimal-string integers, fixed key order and `PolicyDecodeError` paths. See [Policy JSON](api/policy-json.md).
@@ -54,6 +72,19 @@ Every constructor options object has a table (Option | Type | Default | Meaning)
 - `HeartbeatBlockedError` — The guard refused the heartbeat. A refusal is a decision, not a transport failure, so it is never retried (issue #340).
 - `isRetryableHeartbeatFailure(error): boolean` — True only for the transport failures a bounded retry can plausibly fix: a `BroadcastError`, an `RpcTimeoutError`, a `SimulationError`. A policy refusal and an unclassifiable error are both `false` (issue #340).
 - `DEFAULT_HEARTBEAT_RETRY_OPTIONS` — The retry defaults: `maxAttempts: 1` (retries are opt-in), `baseDelayMs: 250`, `maxDelayMs: 5_000` (issue #340).
+
+#### Admin outcome fields
+
+Every admin submit outcome carries `outcome.admin` (`AdminOutcomeMetadata`), on every outcome arm — including a `pending` wait result, where it still describes the submitting operation. For the decisions these fields feed, follow the [admin incident runbook](admin-incident-runbook.md).
+
+| Field | Presence | Meaning | Safe action when absent |
+| --- | --- | --- | --- |
+| `op` | Always on an admin outcome | The operation submitted: `set_policy`, `freeze`, `unfreeze` or `rotate_agent_key`. | Not absent; if missing, the value is not an admin outcome: stop and reconcile from the transaction hash via the [admin incident runbook](admin-incident-runbook.md). |
+| `guard` | Always on an admin outcome | Contract address of the guard the operation targets. | Not absent; if missing, do not treat the transaction as belonging to the expected guard — reconcile before any follow-up in the [admin incident runbook](admin-incident-runbook.md). |
+| `policyHash` | Only for `set_policy` | Canonical content hash of the submitted policy. | Never infer the policy from another outcome; re-read the installed policy and run the [admin incident runbook](admin-incident-runbook.md#step-0--preview-the-policy-and-dms-state-read-only) preview before acting. |
+| `newAgent` | Only for `rotate_agent_key` | Public `G...` StrKey of the replacement agent key; never a secret or signature. | Do not assume a key rotated; read `AgentPubkey` on-chain as in [admin incident runbook Step 3](admin-incident-runbook.md#step-3--verify-the-rotation-on-chain-read-only). |
+
+For a `pending` outcome from `waitForAdminOp()`, `admin.op`, `admin.guard` and the operation-specific field (`policyHash` or `newAgent`) are the values from the submitting outcome. A `pending` wait is not a failure and not a confirmation: never rebroadcast; look up `transactionHash` instead, as the [admin incident runbook](admin-incident-runbook.md) describes.
 
 #### Operator Runbooks
 
@@ -361,6 +392,84 @@ describePolicy(policy);
 ```ts no-check: fragment expects describePolicy from the surrounding example
 describePolicy(policy, { detail: true, nowSecs: 1_700_000_000 });
 ```
+
+#### Reading a policy diff in review
+
+`formatPolicyDiff()` says what changed. It does not say whether the change gives the agent more authority, and that is the question a reviewer has to answer. Read each line as one of two directions:
+
+- **Widening** — the guard would authorize something it refuses today.
+- **Narrowing** — the guard would refuse something it authorizes today.
+
+> **A widening change needs a second reviewer.** One widening line is enough, however many narrowing lines sit beside it: the directions do not cancel out. When a line's direction is unclear, treat it as widening.
+
+A proposal that looks mixed:
+
+```ts
+import {
+  DEFAULT_GUARD_POLICY,
+  formatPolicyDiff,
+  policyDiff,
+  unsafeAccountAddress,
+  unsafeContractAddress,
+  type ReadonlyPolicyConfig,
+} from "stellar-agent-guard-sdk";
+
+const VENDOR = unsafeAccountAddress("GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH");
+const TREASURY = unsafeAccountAddress("GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H");
+const DEX = unsafeContractAddress("CAJJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4LNU");
+
+const installed: ReadonlyPolicyConfig = {
+  ...DEFAULT_GUARD_POLICY,
+  per_tx_cap: 250n,
+  window_cap: 1_000n,
+  protocols: [{ contract: DEX, fns: ["swap"] }],
+  recipients: [VENDOR],
+  blocked_recipients: [TREASURY],
+};
+const proposed: ReadonlyPolicyConfig = {
+  ...installed,
+  per_tx_cap: 500n,
+  window_cap: 800n,
+  protocols: [{ contract: DEX, fns: null }],
+  recipients: [TREASURY],
+  blocked_recipients: [],
+};
+
+console.log(formatPolicyDiff(policyDiff(installed, proposed)));
+```
+
+It prints exactly:
+
+```text
+~ per_tx_cap: 250 -> 500
+~ window_cap: 1000 -> 800
+~ protocols[0].fns: [swap] -> null
+- recipients[0]: GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH
++ recipients[0]: GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H
+- blocked_recipients[0]: GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H
+```
+
+| Line | Direction | Why |
+| --- | --- | --- |
+| `per_tx_cap: 250 -> 500` | Widening | A single transfer may be twice as large. |
+| `window_cap: 1000 -> 800` | Narrowing | Less can be spent per rolling window. |
+| `protocols[0].fns: [swap] -> null` | Widening | `null` means *any* function on that contract. It is not an empty list. |
+| `- recipients[0]` | Narrowing | An allowlisted recipient is gone. |
+| `+ recipients[0]` | Widening | A new recipient can be paid. |
+| `- blocked_recipients[0]` | Widening | A removal, but of a restriction. |
+
+This proposal needs a second reviewer: four of its six lines widen, even though the window cap went down.
+
+`+` and `-` are not directions. They report the entry's [`PolicyChange`](../src/policy-diff.ts) `kind` (`added`, `removed` or `changed`), so removing a block or a `recipient_window_caps` entry shows as `-` and still widens. `PolicyChange` has no direction field in this version; judge from its `field`, `before` and `after`, whose exact semantics are documented on that type.
+
+Four fields are easy to misread:
+
+- `window_secs`: a **shorter** window widens, because the same `window_cap` is available again sooner.
+- `dms_grace_secs`, `active_until` and `protocol_calls_per_window`: `0` switches the limit off, so a change **to** `0` widens although the number went down.
+- `active_from`: an earlier start widens.
+- `paused`: `true -> false` widens everything the policy allows.
+
+To put the check in front of an operator before submission, `previewSetPolicy()` returns the same `diff` against the policy installed on chain.
 
 #### Freezing a policy without taking ownership (issue #293)
 

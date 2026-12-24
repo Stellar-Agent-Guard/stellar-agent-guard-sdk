@@ -108,7 +108,14 @@ const rotateHash = await rotateAgentKey(config); // submitRotateAgentKey({ newAg
 ```
 
 - **Preconditions:** the freeze is verified in Step 1; both operators have
-  confirmed the exact replacement public key.
+  confirmed the exact replacement public key. **Compare keys first:** read the
+  on-chain `AgentPubkey` and confirm it differs from the replacement key. The
+  helper `rotateAgentKey()` reads it and passes `currentAgent` to
+  `submitRotateAgentKey()`, which rejects an equal key with `InvalidInputError`
+  before any RPC. When the current key is unknown, the SDK cannot detect a
+  same-key rotation (it never reads the chain in the builder), so the operator
+  must compare first. A rotation to the same key is a no-op that looks like a
+  completed rotation in logs.
 - **Expected outcome:** `kind: "allowed"` and `rotateHash`; the contract re-binds
   its `AgentPubkey` storage and emits `agent_rotated` with old/new key
   fingerprints (`sha256(pubkey)[0..8]`, rendered as 16 hex characters).
@@ -207,3 +214,51 @@ interval no greater than one third of the grace period immediately afterwards.
 `dmsUrgency()` is a display helper only: it never freezes, unfreezes, approves a
 call or keeps the switch alive. See [troubleshooting](troubleshooting.md) for
 the blocked-heartbeat symptoms.
+
+## Rotating a policy
+
+A planned policy change is not an incident: the account stays live and the agent
+key does not move. The rule is the same, though. Preview first, have a second
+operator approve exactly what will be submitted, and trust the chain rather than
+the submission.
+
+[`examples/policy-rotation.ts`](../examples/policy-rotation.ts) runs every step
+below, with the same step names in its output.
+
+### Approval checklist
+
+| Step | What to confirm | Second operator required? | Stop when |
+|---|---|---|---|
+| Preview | `previewSetPolicy()` reports `valid: true` for the intended guard and network. | No | Any failure. Its `source` (`sdk`, `encoding`, `contract` or `preview`) says which check refused. |
+| Diff | Every line of the diff is intended, and each widening line is justified. | No | A line nobody can explain. |
+| Approve | The second operator reviewed the diff and approves this exact policy hash. | **Yes** | The hash differs from the one that was reviewed. |
+| Submit | `set_policy` is submitted once and its transaction hash is recorded. | No | No transaction hash comes back. |
+| Wait | `waitForAdminOp()` reports `confirmed`. | No | Any other status. Look the hash up; never submit again to resolve it. |
+| Verify | The policy read back from the chain has the approved hash. | No | A missing or different hash. |
+
+### Running it
+
+Dry run first. It reads the chain, prints the diff and the policy hash, and
+submits nothing:
+
+```bash
+STELLAR_GUARD=C... PHASE2_ADMIN_SECRET=... \
+node --import tsx examples/policy-rotation.ts ./policy.json --dry-run
+```
+
+Once the second operator has approved that hash, submit the same file:
+
+```bash
+STELLAR_GUARD=C... PHASE2_ADMIN_SECRET=... \
+node --import tsx examples/policy-rotation.ts ./policy.json --approved-hash=<policy hash>
+```
+
+- **The approval covers one policy.** Editing the file changes its hash, and the
+  example then refuses to submit. It checks an approval; it does not make one.
+- **The diff can go stale.** It compares against the policy installed when the
+  preview ran. If another change may have landed since the review, repeat the dry
+  run before submitting.
+- **The hash is the revision.** The guard's policy has no counter to compare, so
+  the example verifies `policyHash()` of the policy it reads back.
+- **Rollback:** rotate to the previous policy with the same steps. Keep its JSON
+  before you start.
