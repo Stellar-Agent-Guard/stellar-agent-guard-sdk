@@ -25,6 +25,7 @@ import {
   GuardError,
   SigningError,
   SimulationError,
+  brandGuardErrorClass,
   guardErrorToJSON,
   redactedErrorMessage,
   type GuardErrorJSON,
@@ -73,7 +74,9 @@ export interface HeartbeatState {
  *
  * Both methods may be synchronous or asynchronous. Any load/save failure is
  * reported through `onWarning` and ignored: a checkpoint is an aid to honest
- * restarts, never a prerequisite for sending the next beat.
+ * restarts, never a prerequisite for sending the next beat. The default is
+ * {@link InMemoryHeartbeatStateStore}; use {@link JsonFileHeartbeatStateStore}
+ * to keep the checkpoint across process restarts.
  */
 export interface HeartbeatStateStore {
   load(): HeartbeatState | null | undefined | Promise<HeartbeatState | null | undefined>;
@@ -95,6 +98,209 @@ export class InMemoryHeartbeatStateStore implements HeartbeatStateStore {
   /** Drop the checkpoint (e.g. after an admin unfreeze resets the guard). */
   clear(): void {
     this.state = null;
+  }
+}
+
+/** Version written into every file-backed heartbeat state document. */
+export const HEARTBEAT_STATE_STORE_VERSION = 1;
+
+/**
+ * A file-backed heartbeat state store could not be read or decoded.
+ *
+ * Distinct from a missing file, which reads as `null` (first run). A corrupt
+ * file or an unsupported document version throws this error unless the store
+ * was constructed with `recoverCorrupt: true`.
+ */
+export class HeartbeatStateStoreError extends GuardError {
+  /** The state file path. */
+  readonly path: string;
+  /** The Node errno code, or a store error code, when one is known. */
+  readonly code: string | null;
+
+  constructor(message: string, options: { path: string; code?: string | null; cause?: unknown }) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.path = options.path;
+    this.code = options.code ?? null;
+  }
+}
+
+/** Options for {@link JsonFileHeartbeatStateStore}. */
+export interface JsonFileHeartbeatStateStoreOptions {
+  /** Path of the JSON file that backs the store. Parent directories are created on write. */
+  path: string;
+  /**
+   * Treat an unreadable or corrupt state file as no checkpoint instead of
+   * failing. Off by default: a corrupt checkpoint is an error unless the
+   * caller explicitly chooses to start over.
+   */
+  recoverCorrupt?: boolean;
+}
+
+type NodeFsPromises = typeof import("node:fs/promises");
+type NodePathModule = typeof import("node:path");
+
+/**
+ * Load Node filesystem modules lazily without a literal specifier.
+ *
+ * The package root must stay browser-safe (`npm run test:browser`), so a
+ * `node:*` import cannot appear in the root module graph. The store is only
+ * invoked in a Node process, so the modules are resolved when a method runs;
+ * a non-literal specifier keeps browser bundlers from following it.
+ */
+async function loadNodeFsPromises(): Promise<NodeFsPromises> {
+  const specifier = "node:fs/promises";
+  return (await import(specifier)) as NodeFsPromises;
+}
+
+async function loadNodePath(): Promise<NodePathModule> {
+  const specifier = "node:path";
+  return (await import(specifier)) as NodePathModule;
+}
+
+function heartbeatErrnoCode(error: unknown): string | null {
+  if (error !== null && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+  }
+  return null;
+}
+
+/**
+ * A durable {@link HeartbeatStateStore} kept in one versioned JSON document.
+ *
+ * - **Versioned document.** The file is `{ version: 1, at, ledger? }`; a file
+ *   with an unknown version is treated as corrupt rather than guessed at.
+ * - **Atomic writes.** Each save writes a uniquely named temporary file in the
+ *   same directory and renames it over the target, so a killed process cannot
+ *   leave a half-written document at `path`.
+ * - **Serialized within one instance.** Load/save calls on one store instance
+ *   run one at a time through a queue, so concurrent saves are serialized and
+ *   the last queued save wins. Separate store instances/processes are not
+ *   coordinated; each atomic rename publishes one complete document and the
+ *   last writer wins (multi-process coordination is out of scope).
+ * - **Missing is first run.** A missing file reads as `null`.
+ * - **Corrupt is an error by default.** Invalid JSON, a bad shape or an
+ *   unsupported version throws {@link HeartbeatStateStoreError}. Pass
+ *   `recoverCorrupt: true` to treat it as no checkpoint and start over.
+ */
+export class JsonFileHeartbeatStateStore implements HeartbeatStateStore {
+  /** The JSON file that backs this store. */
+  readonly path: string;
+  private readonly recoverCorrupt: boolean;
+  /** Serializes every operation on this instance. */
+  private queue: Promise<unknown> = Promise.resolve();
+  private tempCounter = 0;
+
+  constructor(options: JsonFileHeartbeatStateStoreOptions) {
+    if (
+      options === null ||
+      typeof options !== "object" ||
+      typeof options.path !== "string" ||
+      options.path.length === 0
+    ) {
+      throw new TypeError("JsonFileHeartbeatStateStore requires a { path: string } options object");
+    }
+    this.path = options.path;
+    this.recoverCorrupt = options.recoverCorrupt ?? false;
+  }
+
+  load(): Promise<HeartbeatState | null> {
+    return this.enqueue(() => this.readState());
+  }
+
+  save(state: HeartbeatState): Promise<void> {
+    return this.enqueue(async () => {
+      if (typeof state.at !== "number" || !Number.isFinite(state.at)) {
+        throw new TypeError("heartbeat state at must be a finite number");
+      }
+      if (
+        state.ledger !== undefined &&
+        (typeof state.ledger !== "number" || !Number.isFinite(state.ledger))
+      ) {
+        throw new TypeError("heartbeat state ledger must be a finite number when present");
+      }
+      const next: HeartbeatState = {
+        at: state.at,
+        ...(state.ledger === undefined ? {} : { ledger: state.ledger }),
+      };
+      const current = await this.readState();
+      if (current !== null && current.at === next.at && current.ledger === next.ledger) return;
+      await this.writeAtomic(next);
+    });
+  }
+
+  /** Run one operation after every previously queued operation. */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async readState(): Promise<HeartbeatState | null> {
+    const fs = await loadNodeFsPromises();
+    let text: string;
+    try {
+      text = await fs.readFile(this.path, "utf8");
+    } catch (error) {
+      const code = heartbeatErrnoCode(error);
+      if (code === "ENOENT" || this.recoverCorrupt) return null;
+      throw new HeartbeatStateStoreError(
+        `cannot read heartbeat state store '${this.path}'${code === null ? "" : ` (${code})`}`,
+        { path: this.path, code, cause: error },
+      );
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new TypeError("heartbeat state must contain a JSON object");
+      }
+      const document = parsed as Record<string, unknown>;
+      if (document.version !== HEARTBEAT_STATE_STORE_VERSION) {
+        throw new TypeError(`unsupported heartbeat state version ${String(document.version)}`);
+      }
+      if (typeof document.at !== "number" || !Number.isFinite(document.at)) {
+        throw new TypeError("heartbeat state 'at' must be a finite number");
+      }
+      if (
+        document.ledger !== undefined &&
+        (typeof document.ledger !== "number" || !Number.isFinite(document.ledger))
+      ) {
+        throw new TypeError("heartbeat state 'ledger' must be a finite number when present");
+      }
+      return {
+        at: document.at,
+        ...(document.ledger === undefined ? {} : { ledger: document.ledger as number }),
+      };
+    } catch (cause) {
+      if (this.recoverCorrupt) return null;
+      throw new HeartbeatStateStoreError(
+        `heartbeat state store '${this.path}' is corrupt or has an unsupported version; ` +
+          `delete it or pass recoverCorrupt: true to start over`,
+        { path: this.path, code: "EHEARTBEATSTATE", cause },
+      );
+    }
+  }
+
+  private async writeAtomic(state: HeartbeatState): Promise<void> {
+    const [fs, nodePath] = await Promise.all([loadNodeFsPromises(), loadNodePath()]);
+    await fs.mkdir(nodePath.dirname(this.path), { recursive: true });
+    const tempPath = `${this.path}.${process.pid}.${++this.tempCounter}.tmp`;
+    const document = {
+      version: HEARTBEAT_STATE_STORE_VERSION,
+      at: state.at,
+      ...(state.ledger === undefined ? {} : { ledger: state.ledger }),
+    };
+    try {
+      await fs.writeFile(tempPath, `${JSON.stringify(document, null, 2)}\n`, "utf8");
+      await fs.rename(tempPath, this.path);
+    } catch (error) {
+      await fs.rm(tempPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 }
 
@@ -364,6 +570,7 @@ export class HeartbeatIntervalError extends Error {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(HeartbeatIntervalError);
 
 /** Parameters to the default submission, `submitHeartbeat()`. */
 export interface SubmitHeartbeatParams {

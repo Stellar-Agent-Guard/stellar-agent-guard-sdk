@@ -21,6 +21,7 @@ existing, so this inventory cannot silently rot.
 | [Agent signing and auth digests](#agent-signing-and-auth-digests) | key forms, signatures, auth entries | in + out |
 | [Simulation and pre-flight verdicts](#simulation-and-pre-flight-verdicts) | RPC simulation results, transaction envelopes | inbound |
 | [Policy validation and decoding](#policy-validation-and-decoding) | on-chain `ScVal`, JSON policy files, schema | inbound |
+| [Policy file loading](#policy-file-loading) | policy file path and size | inbound |
 | [RPC event data](#rpc-event-data) | `getEvents` / `getTransaction` / diagnostic payloads | inbound |
 | [Telemetry outputs](#telemetry-outputs) | decoded events, counters, exports | outbound |
 | [Logs](#logs) | host-supplied metadata | outbound |
@@ -88,6 +89,21 @@ rejects what it cannot fully understand instead of filling in defaults.
 | Fail-closed behaviour | a missing/extra/mistyped field throws `PolicyDecodeError`; integer fields are range-checked (`i128`/`u64` bounds); schema validation reports failures rather than coercing. A revision read failure bypasses the pre-flight cache instead of reusing a stale verdict |
 | Secret rule | policies are public configuration — no secrets belong in them, and none are copied into telemetry |
 | Tests | `tests/unit/policy.test.ts`, `tests/unit/policy-schema.test.ts` |
+
+## Policy file loading
+
+`loadPolicyFromFile()` reads a policy JSON file from disk before parsing it. A
+byte-size guard checks the file stat first, so a mistakenly huge or hostile path
+is rejected before its contents are read into memory.
+
+| Field | Value |
+| --- | --- |
+| Implementing code | `src/fs.ts` |
+| Untrusted input | the policy file path, its size, and the file bytes |
+| Public output | a validated `GuardPolicy` |
+| Fail-closed behaviour | files larger than `maxBytes` (default `DEFAULT_MAX_POLICY_FILE_BYTES` = 1 MiB) fail with `PolicyFileTooLargeError` (`code = "EFBIG"`, `size`, `maxBytes`) before `readFile`; missing or unreadable files fail with `PolicyFileReadError` carrying the errno code |
+| Secret rule | a policy file is public configuration; the loader never logs file contents or paths in the too-large message beyond the path the caller supplied |
+| Tests | `tests/unit/fs.test.ts` |
 
 ## RPC event data
 

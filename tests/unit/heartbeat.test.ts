@@ -5,15 +5,21 @@
  * driven by a controllable fake so "three beats" is exact rather than flaky.
  */
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { Account, Keypair, nativeToScVal, type rpc } from "@stellar/stellar-sdk";
 import {
   heartbeat,
   readGuardStatus,
+  HEARTBEAT_STATE_STORE_VERSION,
   HeartbeatBlockedError,
   HeartbeatDryRunError,
   HeartbeatIntervalError,
+  HeartbeatStateStoreError,
   InMemoryHeartbeatStateStore,
+  JsonFileHeartbeatStateStore,
   isRetryableHeartbeatFailure,
   startHeartbeat,
   type HeartbeatBeat,
@@ -1767,5 +1773,144 @@ describe("startHeartbeat stop idempotency and concurrency (issue #682)", () => {
     assert.deepEqual(first, { reason: "completed", settled: true });
     assert.deepEqual(second, first);
     assert.equal(submissions, 0);
+  });
+});
+describe("JsonFileHeartbeatStateStore (issue #680)", () => {
+  function tempStorePath(): { dir: string; path: string; cleanup: () => void } {
+    const dir = mkdtempSync(join(tmpdir(), "stellar-agent-guard-heartbeat-"));
+    return {
+      dir,
+      path: join(dir, "nested", "heartbeat-state.json"),
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    };
+  }
+
+  it("survives a simulated restart and keeps the cadence anchored to the saved beat", async () => {
+    const { path, cleanup } = tempStorePath();
+    try {
+      const first = new JsonFileHeartbeatStateStore({ path });
+      assert.equal(await first.load(), null, "a missing file is first-run state");
+      await first.save({ at: 900_000, ledger: 42 });
+
+      // Simulated restart: a brand-new store instance reads the same path.
+      const restarted = new JsonFileHeartbeatStateStore({ path });
+      assert.deepEqual(await restarted.load(), { at: 900_000, ledger: 42 });
+
+      const clock = fakeClock();
+      clock.advanceTo(905_000);
+      const late: HeartbeatLateBeat[] = [];
+      let submissions = 0;
+      const handle = await startHeartbeat(
+        baseOptions({
+          now: clock.now,
+          wait: clock.wait,
+          stateStore: restarted,
+          onLateBeat: (beat) => late.push(beat),
+          submit: async () => {
+            submissions += 1;
+            return { ledger: 43 };
+          },
+        }),
+      );
+
+      assert.equal(handle.lastBeatAt, 900_000);
+      assert.equal(submissions, 0);
+      assert.deepEqual(late, [{ at: 905_000, lateMs: 4_000, deadline: 901_000, missedBeats: 5 }]);
+
+      await clock.tick();
+      await flush();
+      await handle.stop();
+
+      // The checkpoint write runs off the beat loop, so wait for the atomic
+      // rename to land before a fresh process reads it (slow on Windows).
+      const afterRestart = new JsonFileHeartbeatStateStore({ path });
+      let persisted = await afterRestart.load();
+      const waitUntil = Date.now() + 2_000;
+      while (persisted?.ledger !== 43 && Date.now() < waitUntil) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        persisted = await afterRestart.load();
+      }
+      assert.deepEqual(persisted, { at: 906_000, ledger: 43 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("writes a versioned document atomically and leaves no temporary files", async () => {
+    const { dir, path, cleanup } = tempStorePath();
+    try {
+      const store = new JsonFileHeartbeatStateStore({ path });
+      await store.save({ at: 1234, ledger: 7 });
+      const document = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      assert.equal(document.version, HEARTBEAT_STATE_STORE_VERSION);
+      assert.equal(document.at, 1234);
+      assert.equal(document.ledger, 7);
+      assert.deepEqual(readdirSync(join(dir, "nested")), ["heartbeat-state.json"]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("fails with a typed error on a corrupt file unless recoverCorrupt is set", async () => {
+    const { path, cleanup } = tempStorePath();
+    try {
+      for (const contents of [
+        "{not json",
+        JSON.stringify({ version: 999, at: 1 }),
+        JSON.stringify({ version: HEARTBEAT_STATE_STORE_VERSION, at: "bad" }),
+        JSON.stringify([HEARTBEAT_STATE_STORE_VERSION]),
+      ]) {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, contents, "utf8");
+        const store = new JsonFileHeartbeatStateStore({ path });
+        await assert.rejects(
+          store.load(),
+          (error: unknown) => {
+            assert(error instanceof HeartbeatStateStoreError);
+            assert.equal(error.path, path);
+            assert.equal(error.code, "EHEARTBEATSTATE");
+            return true;
+          },
+          `corrupt contents: ${contents}`,
+        );
+      }
+
+      const recovering = new JsonFileHeartbeatStateStore({ path, recoverCorrupt: true });
+      assert.equal(await recovering.load(), null);
+      await recovering.save({ at: 55, ledger: 9 });
+      assert.deepEqual(await recovering.load(), { at: 55, ledger: 9 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("serializes concurrent saves on one instance so the last queued save wins", async () => {
+    const { path, cleanup } = tempStorePath();
+    try {
+      const store = new JsonFileHeartbeatStateStore({ path });
+      const states: HeartbeatState[] = [];
+      for (let index = 1; index <= 8; index += 1) {
+        states.push({ at: index * 1000, ledger: index });
+      }
+      await Promise.all(states.map((state) => store.save(state)));
+      const loaded = await store.load();
+      assert.deepEqual(loaded, states[states.length - 1]);
+      const doc = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      assert.equal(doc.version, HEARTBEAT_STATE_STORE_VERSION);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("rejects unusable options and invalid heartbeat state values", async () => {
+    assert.throws(() => new JsonFileHeartbeatStateStore({ path: "" }), TypeError);
+    const { path, cleanup } = tempStorePath();
+    try {
+      const store = new JsonFileHeartbeatStateStore({ path });
+      await assert.rejects(store.save({ at: Number.NaN }), TypeError);
+      await assert.rejects(store.save({ at: 1, ledger: Number.POSITIVE_INFINITY }), TypeError);
+    } finally {
+      cleanup();
+    }
   });
 });

@@ -11,6 +11,29 @@
  */
 import type { InvokeRetryMetadata } from "./retry.ts";
 
+/**
+ * Every fixed string discriminant an SDK error can carry.
+ *
+ * `code` and `kind` fields are stable machine-readable labels for a UI, a
+ * metrics dimension or a docs table. The tuple is frozen and exported from the
+ * package root so a consumer can enumerate the complete set, and
+ * `tests/unit/errors.test.ts` fails if an error class uses a literal that is not
+ * listed here or if `docs/errors.md` drifts from the tuple.
+ */
+export const GUARD_ERROR_CODES = Object.freeze([
+  "signer_timeout",
+  "fee_cap_exceeded",
+  "rate_limited",
+  "telemetry.concurrent_stream",
+  "timeout",
+  "dry_run",
+  "error",
+  "EHEARTBEATSTATE",
+] as const);
+
+/** Union of the stable error codes exported in {@link GUARD_ERROR_CODES}. */
+export type GuardErrorCode = (typeof GUARD_ERROR_CODES)[number];
+
 const URL_IN_TEXT = /https?:\/\/[^\s"'`<>]+/gi;
 
 /**
@@ -155,11 +178,104 @@ function causeOptions(cause: unknown): ErrorOptions | undefined {
   return cause === undefined ? undefined : { cause: sanitizeSurfacedError(cause) };
 }
 
+/**
+ * Published location of the error catalog. Every serialized error builds its
+ * absolute documentation link from this one constant, so moving the docs
+ * changes only this line.
+ */
+export const GUARD_ERROR_DOCS_BASE_URL =
+  "https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/blob/main/docs/errors.md";
+
+/** GitHub-style heading anchor for an error class in `docs/errors.md`. */
+export function guardErrorDocsAnchor(errorName: string): string {
+  return errorName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s/g, "-");
+}
+
+/** Absolute documentation URL for an error class's catalog section. */
+export function guardErrorDocsUrl(errorName: string): string {
+  return `${GUARD_ERROR_DOCS_BASE_URL}#${guardErrorDocsAnchor(errorName)}`;
+}
+
 /** The JSON-serializable shape `toJSON()` returns for a guard error. */
 export interface GuardErrorJSON {
   name: string;
   message: string;
+  docsUrl: string;
+  /**
+   * Whether the error class is retryable, computed from `isRetryable()` at
+   * serialization time. Describes the error class only; it does not prove the
+   * operation is safe to retry.
+   */
+  retryable: boolean;
   [field: string]: unknown;
+}
+
+/**
+ * Shared brand on every SDK error prototype.
+ *
+ * `Symbol.for` is global across realms and duplicated package copies, so
+ * `isGuardError()` works where `instanceof GuardError` does not.
+ */
+const GUARD_ERROR_BRAND = Symbol.for("stellar-agent-guard.sdk.GuardError");
+
+/** Mark an error class as an SDK error for {@link isGuardError}. Internal. */
+export function brandGuardErrorClass(ctor: { prototype: object }): void {
+  Object.defineProperty(ctor.prototype, GUARD_ERROR_BRAND, {
+    value: true,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+}
+
+/**
+ * True when `value` is an SDK error, checked by brand rather than prototype.
+ *
+ * Prefer this over `instanceof GuardError` when the error may cross a realm or
+ * come from another copy of the package. It never throws, including for null,
+ * primitives and hostile proxies, and it narrows to {@link GuardError}.
+ */
+export function isGuardError(value: unknown): value is GuardError {
+  if (typeof value !== "object" || value === null) return false;
+  try {
+    return (value as Record<symbol, unknown>)[GUARD_ERROR_BRAND] === true;
+  } catch {
+    return false;
+  }
+}
+
+let retryablePredicate: (error: unknown) => boolean = () => false;
+
+/** Install the authoritative retryability classifier. Internal. */
+export function registerRetryablePredicate(predicate: (error: unknown) => boolean): void {
+  retryablePredicate = predicate;
+}
+
+/** Read the serialized retryable flag for an error. Internal. */
+export function errorRetryableFlag(error: unknown): boolean {
+  return retryablePredicate(error);
+}
+
+/**
+ * Parse an HTTP `Retry-After` header to milliseconds relative to `nowMs`.
+ *
+ * Accepts numeric seconds (non-negative) or an HTTP date (clamped to zero for
+ * a past date). An absent or malformed value returns `null`, meaning the delay
+ * is unspecified; callers must not invent a wait from it.
+ */
+export function parseRetryAfterMs(header: unknown, nowMs: number): number | null {
+  if (typeof header !== "string" && typeof header !== "number") return null;
+  const text = String(header).trim();
+  if (text.length === 0) return null;
+  const seconds = Number(text);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const at = Date.parse(text);
+  if (Number.isFinite(at)) return Math.max(0, at - nowMs);
+  return null;
 }
 
 /**
@@ -184,6 +300,8 @@ const UNSERIALIZABLE_ERROR_KEYS = new Set([
 ]);
 
 const MAX_SERIALIZE_DEPTH = 3;
+/** Nested cause levels serialized: 0, 1 and 2 (three causes deep). */
+const MAX_CAUSE_DEPTH = 2;
 
 /** True for an XDR/ScVal-like value, which must never be dumped into a log. */
 function isXdrLike(value: object): boolean {
@@ -232,11 +350,15 @@ function serializeErrorField(value: unknown, depth: number): unknown {
  *
  * An error keeps its `name`/`message` (and a string/number `code`, when it has
  * one) but not its stack; a non-error object is reduced to its constructor name
- * so a request/response object never leaks into a log.
+ * so a request/response object never leaks into a log. Three cause levels are
+ * kept; a repeated error in the chain becomes the marker `"[circular]"` and a
+ * deeper cause is omitted.
  */
-function summarizeCause(cause: unknown, depth: number): unknown {
+function summarizeCause(cause: unknown, depth: number, seen: Set<object> = new Set()): unknown {
   if (cause === undefined || cause === null) return cause;
   if (cause instanceof Error) {
+    if (seen.has(cause)) return "[circular]";
+    seen.add(cause);
     const summary: Record<string, unknown> = {
       name: cause.name,
       message: redactUrlCredentials(cause.message),
@@ -244,7 +366,9 @@ function summarizeCause(cause: unknown, depth: number): unknown {
     const code = (cause as { code?: unknown }).code;
     if (typeof code === "string" || typeof code === "number") summary.code = code;
     const nested = (cause as { cause?: unknown }).cause;
-    if (depth < 2 && nested !== undefined) summary.cause = summarizeCause(nested, depth + 1);
+    if (depth < MAX_CAUSE_DEPTH && nested !== undefined) {
+      summary.cause = summarizeCause(nested, depth + 1, seen);
+    }
     return summary;
   }
   const type = typeof cause;
@@ -272,6 +396,8 @@ export function guardErrorToJSON(error: Error): GuardErrorJSON {
   const json: GuardErrorJSON = {
     name: error.name,
     message: redactUrlCredentials(error.message),
+    docsUrl: guardErrorDocsUrl(error.name),
+    retryable: errorRetryableFlag(error),
   };
   for (const [key, value] of Object.entries(error)) {
     if (key === "name" || key === "message" || key === "cause") continue;
@@ -308,6 +434,7 @@ export class GuardError extends Error {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(GuardError);
 
 /**
  * Thrown by `assertAllowed` (or an adapter's pre-execution interceptor) when the guard
@@ -369,6 +496,7 @@ export class InvalidInputError extends TypeError {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(InvalidInputError);
 
 /**
  * A fee ceiling violated the legacy bigint-only input contract.
@@ -743,16 +871,91 @@ export class PolicyEncodeError extends InvalidInputError {
  * (`ENOENT`, `EACCES`, `EISDIR`, ...) so a shell script can branch on the cause
  * without parsing a message.
  */
+/**
+ * Stable classification of a filesystem read failure (issue #673).
+ *
+ * `code` carries the raw runtime errno and differs between POSIX (`EACCES`) and
+ * Windows (`ERROR_ACCESS_DENIED`); `reason` is the portable value to branch on.
+ */
+export type PolicyFileReadReason =
+  | "not_found"
+  | "permission_denied"
+  | "is_directory"
+  | "invalid_json"
+  | "io_error";
+
+/** Runtime errno codes (POSIX and Windows) mapped to a stable reason. */
+const POLICY_FILE_READ_REASONS: Readonly<Record<string, PolicyFileReadReason>> = {
+  ENOENT: "not_found",
+  ENOTDIR: "not_found",
+  ERROR_FILE_NOT_FOUND: "not_found",
+  ERROR_PATH_NOT_FOUND: "not_found",
+  EACCES: "permission_denied",
+  EPERM: "permission_denied",
+  ERROR_ACCESS_DENIED: "permission_denied",
+  ERROR_PRIVILEGE_NOT_HELD: "permission_denied",
+  EISDIR: "is_directory",
+  ERROR_DIRECTORY: "is_directory",
+  EJSONPARSE: "invalid_json",
+};
+
+/** Map an errno code, POSIX or Windows, to the stable reason; unknown codes are `io_error`. */
+export function policyFileReadReason(code: string | null | undefined): PolicyFileReadReason {
+  if (typeof code !== "string") return "io_error";
+  return POLICY_FILE_READ_REASONS[code.toUpperCase()] ?? "io_error";
+}
+
 export class PolicyFileReadError extends GuardError {
   /** The path the caller asked to load. */
   readonly path: string;
   /** The Node errno code, when the runtime reported one. */
   readonly code: string | null;
+  /**
+   * Stable failure kind to branch on instead of matching OS message text:
+   * `not_found`, `permission_denied`, `is_directory`, `invalid_json` or
+   * `io_error`. Derived from `code` when not passed explicitly.
+   */
+  readonly reason: PolicyFileReadReason;
 
-  constructor(message: string, options: { path: string; code?: string | null; cause?: unknown }) {
+  constructor(
+    message: string,
+    options: {
+      path: string;
+      code?: string | null;
+      reason?: PolicyFileReadReason;
+      cause?: unknown;
+    },
+  ) {
     super(message, causeOptions(options.cause));
     this.path = options.path;
     this.code = options.code ?? null;
+    this.reason = options.reason ?? policyFileReadReason(this.code);
+  }
+}
+
+/**
+ * A policy file is larger than the configured maximum byte size (issue #675).
+ *
+ * Extends {@link PolicyFileReadError} so existing catch-sites keep working,
+ * with `code = "EFBIG"` so a script can branch without parsing the message.
+ * `size` and `maxBytes` expose both numbers. The size check runs on the file
+ * stat before any content is read, so a hostile or mistaken path cannot
+ * exhaust memory at startup.
+ */
+export class PolicyFileTooLargeError extends PolicyFileReadError {
+  /** The file's size in bytes when it was checked. */
+  readonly size: number;
+  /** The maximum byte size that was allowed. */
+  readonly maxBytes: number;
+
+  constructor(options: { path: string; size: number; maxBytes: number; cause?: unknown }) {
+    super(
+      `policy file '${options.path}' is ${options.size} bytes, exceeding the maximum of ` +
+        `${options.maxBytes} bytes`,
+      { path: options.path, code: "EFBIG", cause: options.cause },
+    );
+    this.size = options.size;
+    this.maxBytes = options.maxBytes;
   }
 }
 

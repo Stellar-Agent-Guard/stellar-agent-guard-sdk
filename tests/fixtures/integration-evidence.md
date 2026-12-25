@@ -572,3 +572,27 @@ node scripts/check-enforcement-evidence.ts --check-structure
 
 The offline checks above passed; they do not substitute for the live-testnet
 scenarios.
+
+## Addendum — 2026-12-22 (PR #754: error predicates and serialization; issues #665, #666, #667, #670)
+
+This PR touches `src/preflight.ts` and `src/invoke.ts` (in addition to `src/errors.ts`, `src/error-predicates.ts`, `src/reasons.ts`, `src/heartbeat.ts`, and `src/index.ts`):
+
+- `src/preflight.ts`: `rateLimitOf()` now calls the exported `parseRetryAfterMs(raw, now)` helper in `src/errors.ts`. The parsing rules are unchanged; the helper only makes the existing `Retry-After` logic testable with a fixed clock.
+- `src/invoke.ts`: brands the `InvokeRetryError` class so `isGuardError()` can recognize it. The error's fields, construction, and `toJSON()` output are unchanged.
+- No policy encoding, authorization signing, enforced simulation, or guard admit/block decision logic was modified; the recorded Phase-2 scenarios above remain the contract-side proof for those decisions.
+
+**The live suite was not run for this change.** No funded `.env.phase2` credentials were available in this contributor checkout, so `npm run test:integration` was not executed and no fresh live enforcement result is claimed. A maintainer with `.env.phase2` should run the live suite against this branch before merge if desired.
+
+### What did run locally
+
+```text
+npm run typecheck
+npm run test:types
+npm run format:check
+npm run lint
+node --import tsx --test tests/unit/errors.test.ts tests/unit/error-predicates.test.ts
+node --import tsx --test --test-name-pattern="concurrency limit and 429|RateLimitedError" tests/unit/preflight.test.ts
+node scripts/check-enforcement-evidence.ts --check-structure
+```
+
+The offline checks above passed; they do not substitute for the live-testnet scenarios.

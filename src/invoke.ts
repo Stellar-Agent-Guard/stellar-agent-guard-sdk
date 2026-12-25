@@ -27,6 +27,7 @@ import {
   SignerTimeoutError,
   SigningError,
   SimulationError,
+  brandGuardErrorClass,
   guardErrorToJSON,
   redactedErrorMessage,
   sanitizeSurfacedError,
@@ -389,6 +390,7 @@ export class InvokeRetryError extends Error {
     return guardErrorToJSON(this);
   }
 }
+brandGuardErrorClass(InvokeRetryError);
 
 export type InvokeDryRunVerdict = "admissible" | "blocked" | "undetermined";
 

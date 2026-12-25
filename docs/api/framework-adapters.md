@@ -39,6 +39,58 @@ const validate = createGuardValidator({
 Returns `false` from the action validator if the interceptor refuses the call, filtering the action out before execution.
 When the interceptor returns an `undetermined` verdict, the ElizaOS validator returns `false` (fail-closed) and emits the verdict's `cause` through the validator's context so the runtime can surface it.
 
+Optional pattern: an [ElizaOS policy status provider example](../examples/elizaos.md#policy-status-provider-example) reports the pause state and policy fingerprint before an action runs, using public SDK reads only and no new dependency.
+
+## Fail-closed behaviour by verdict
+
+The tables below state, for each adapter, what the framework does and what the
+model sees for every verdict. "Tool body runs" answers whether the framework
+handler/tool `execute` is entered. Timeout means the pre-flight check hit its
+`timeoutMs` or was aborted and therefore produced an `undetermined` verdict.
+
+### LangChain
+
+| Verdict | Framework action | What the model sees | Tool body runs |
+| --- | --- | --- | --- |
+| `allowed` | Calls `handler(request)` and returns its result unchanged. | The tool result. | Yes |
+| `blocked` | Returns an error `ToolMessage` carrying the `reason` and explanation; never calls `handler(request)`. | Error `ToolMessage` content naming the refusal reason. | No |
+| `undetermined` | Returns an error `ToolMessage` carrying the verdict `detail`; never throws. | Error `ToolMessage` content with the undetermined detail. | No |
+| `mapping error` | Returns an error `ToolMessage` naming the mapping failure (`AdapterMappingError` cause); `onMappingError` fires before `onBlocked`. | Error `ToolMessage` content naming the mapping failure. | No |
+| `timeout` | The check yields `undetermined`, so the middleware returns an error `ToolMessage`. | Error `ToolMessage` content with the timeout/undetermined detail. | No |
+
+### ElizaOS
+
+| Verdict | Framework action | What the model sees | Tool body runs |
+| --- | --- | --- | --- |
+| `allowed` | `validate` returns `true` and the action proceeds to execution. | The action and its normal result. | Yes |
+| `blocked` | `validate` returns `false`; `onBlocked` carries the `reason` and explanation. | Action filtered out (validator `false`). | No |
+| `undetermined` | `validate` returns `false`; `onBlocked` surfaces `undetermined`; fails closed. | Action filtered out (validator `false`). | No |
+| `mapping error` | `validate` returns `false`; `onMappingError` fires, then `onBlocked` reports `undetermined`. | Action filtered out (validator `false`). | No |
+| `timeout` | The check yields `undetermined`; `validate` returns `false`; fails closed. | Action filtered out (validator `false`). | No |
+
+### MCP
+
+| Verdict | Framework action | What the model sees | Tool body runs |
+| --- | --- | --- | --- |
+| `allowed` | Calls the registered tool handler and returns its result unchanged. | The normal MCP tool result. | Yes |
+| `blocked` | Returns an `isError: true` MCP result with the reason and explanation; the handler is never called. | MCP error result naming the refusal reason. | No |
+| `undetermined` | Returns an `isError: true` MCP result with the verdict `detail`. | MCP error result with the undetermined detail. | No |
+| `mapping error` | Returns an `isError: true` MCP result naming the mapping failure; `onMappingError` fires before `onBlocked`. | MCP error result naming the mapping failure. | No |
+| `timeout` | The check yields `undetermined`, so the tool handler returns an `isError: true` result. | MCP error result with the timeout/undetermined detail. | No |
+
+### Vercel AI SDK
+
+| Verdict | Framework action | What the model sees | Tool body runs |
+| --- | --- | --- | --- |
+| `allowed` | Calls the wrapped `execute` and returns its result or async iterable unchanged. | The tool result or stream chunks. | Yes |
+| `blocked` | Throws `GuardBlockedError` before `execute` is entered. | Thrown tool error in the AI SDK error stream. | No |
+| `undetermined` | Throws `GuardUndeterminedError` (`PreFlightUndeterminedError`) before `execute` is entered. | Thrown tool error in the AI SDK error stream. | No |
+| `mapping error` | Throws `GuardUndeterminedError` with the `AdapterMappingError` as `cause` before `execute` is entered. | Thrown tool error in the AI SDK error stream. | No |
+| `timeout` | The check yields `undetermined`, so the wrapper throws `GuardUndeterminedError` before `execute`. | Thrown tool error in the AI SDK error stream. | No |
+
+`tests/unit/adapter-conformance.test.ts` drives every adapter through these
+verdicts and pins the documented rows that can be tested offline.
+
 ## Verdict handling parity
 
 Both adapters consume the same interceptor verdicts but map them to different return shapes. The shared test harness in `tests/integration/adapters.test.ts` drives a single verdict-fixture table through both adapters and asserts the documented behavior below.
@@ -229,6 +281,17 @@ the wrapped function body, `execute` never runs on a refusal — preventing unau
 operations, unexpected side-effects, or un-policy-checked spend. `ai` is an optional peer
 capability — the adapter is written structurally, so the SDK takes no dependency on
 the `ai` package.
+
+### Streaming tool results
+
+Streaming support level (issue #661): the guard gates **before the first chunk**.
+An admissible tool `execute` may return an `AsyncIterable`; the wrapper returns
+that stream untouched, does not buffer or inspect chunks, and does not read ahead
+of the consumer. A blocked, undetermined, mapping-error or timed-out call throws
+before `execute` is entered, so the stream never starts. Errors or an abort raised
+mid-stream (for example when the tool's own `abortSignal` fires after the first
+chunk) propagate to the consumer unchanged. The adapter's `signal` and `timeoutMs`
+bound the pre-flight check only; they do not cancel an active stream.
 
 See the [full runnable Vercel AI SDK example](../../examples/vercelai.ts) ([`examples/vercelai.ts`](../../examples/vercelai.ts)) for an end-to-end demonstration with both allowed and blocked tool invocations.
 

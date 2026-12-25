@@ -32,6 +32,7 @@ import {
   InvalidInputError,
   RateLimitedError,
   SimulationError,
+  parseRetryAfterMs,
   redactedErrorMessage,
   sanitizeSurfacedError,
 } from "./errors.ts";
@@ -665,16 +666,7 @@ function rateLimitOf(error: unknown, now: number): { retryAfterMs: number | null
         | undefined;
       const raw =
         typeof headers?.get === "function" ? headers.get("retry-after") : headers?.["retry-after"];
-      let retryAfterMs: number | null = null;
-      if (typeof raw === "string" || typeof raw === "number") {
-        const seconds = Number(raw);
-        if (Number.isFinite(seconds) && seconds >= 0) retryAfterMs = Math.round(seconds * 1000);
-        else {
-          const at = Date.parse(String(raw));
-          if (Number.isFinite(at)) retryAfterMs = Math.max(0, at - now);
-        }
-      }
-      return { retryAfterMs };
+      return { retryAfterMs: parseRetryAfterMs(raw, now) };
     }
     current = e.cause;
   }

@@ -787,6 +787,152 @@ describe("previewSetPolicy (issue #465)", () => {
 });
 
 /**
+ * `PolicyPreviewFailureSource` mapping (issue #679).
+ *
+ * Each failure source is produced by a controlled input, and the returned
+ * source, rule and message identify the stage that failed. What a dashboard
+ * should do for each source:
+ *
+ * - `sdk`: highlight the named policy field for the operator to fix.
+ * - `encoding`: the draft cannot be represented on the wire; fix the field or
+ *   the editor input type before submission.
+ * - `contract`: the on-chain validator rejected the policy; show the contract
+ *   rule and message.
+ * - `preview`: the preview itself could not read, hash or diff; treat the
+ *   preview as failed (never as valid) and retry or investigate the RPC.
+ */
+describe("previewSetPolicy failure-source mapping (#679)", () => {
+  const adminKp = Keypair.random();
+
+  function serverWith(current: PolicyConfig | null, validation: "valid" | "invalid" = "valid") {
+    const policyEntry =
+      current === null ? null : { val: { contractData: { val: policyToScVal(current) } } };
+    const windowEntry = { val: { contractData: { val: xdr.ScVal.scvMap([]) } } };
+    return {
+      getLedgerEntries: async () => ({
+        entries: [policyEntry, windowEntry].filter(
+          (entry): entry is NonNullable<typeof entry> => entry !== null,
+        ),
+      }),
+      getContractData: async (_guard: unknown, key: xdr.ScVal) => {
+        const name = scValToNative(key);
+        if (name === "policy") return policyEntry;
+        if (name === "window") return windowEntry;
+        return null;
+      },
+      getAccount: async () => new Account(adminKp.publicKey(), "1"),
+      simulateTransaction: async () => ({
+        result: {
+          retval:
+            validation === "valid"
+              ? xdr.ScVal.scvVec([xdr.ScVal.scvBool(true)])
+              : xdr.ScVal.scvVec([
+                  xdr.ScVal.scvBool(false),
+                  xdr.ScVal.scvSymbol("AmountSign"),
+                  xdr.ScVal.scvString("per_tx_cap must be non-negative"),
+                ]),
+        },
+        latestLedger: 10,
+      }),
+    } as unknown as rpc.Server;
+  }
+
+  it("produces one controlled failure for each documented source with a stage-naming message", async () => {
+    const cases: Array<{
+      source: "sdk" | "encoding" | "contract" | "preview";
+      rule: string;
+      path: string;
+      message: RegExp;
+      preview: Awaited<ReturnType<typeof previewSetPolicy>>;
+    }> = [];
+
+    cases.push({
+      source: "sdk",
+      rule: "negative_amount",
+      path: "per_tx_cap",
+      message: /^sdk validation failed: .*per_tx_cap/,
+      preview: await previewSetPolicy({
+        server: serverWith(TEST_POLICY),
+        guard: GUARD,
+        policy: { ...TEST_POLICY, per_tx_cap: -1n },
+      }),
+    });
+
+    cases.push({
+      source: "encoding",
+      rule: "integer_out_of_range",
+      path: "window_secs",
+      message: /^encoding validation failed: /,
+      preview: await previewSetPolicy({
+        server: serverWith(TEST_POLICY),
+        guard: GUARD,
+        policy: { ...TEST_POLICY, window_secs: -1n } as unknown as PolicyConfig,
+      }),
+    });
+
+    cases.push({
+      source: "contract",
+      rule: "AmountSign",
+      path: "policy",
+      message: /^contract validation failed: .*per_tx_cap/,
+      preview: await previewSetPolicy({
+        server: serverWith(TEST_POLICY, "invalid"),
+        guard: GUARD,
+        policy: TEST_POLICY,
+        admin: adminKp,
+      }),
+    });
+
+    const failing = serverWith(TEST_POLICY);
+    failing.getLedgerEntries = async () => {
+      throw new Error("rpc offline");
+    };
+    failing.getContractData = async () => {
+      throw new Error("rpc offline");
+    };
+    cases.push({
+      source: "preview",
+      rule: "current_policy_unreadable",
+      path: "policy",
+      message: /^preview current policy read failed: rpc offline/,
+      preview: await previewSetPolicy({ server: failing, guard: GUARD, policy: TEST_POLICY }),
+    });
+
+    for (const { source, rule, path, message, preview } of cases) {
+      assert.equal(preview.valid, false, `${source}: an invalid preview must not be valid`);
+      const failure = preview.failures.find((entry) => entry.source === source);
+      assert.ok(failure, `${source}: expected a failure with source ${source}`);
+      assert.equal(failure.rule, rule, `${source}: rule`);
+      assert.equal(failure.path, path, `${source}: path`);
+      assert.match(failure.message, message, `${source}: message names the failing stage`);
+    }
+  });
+
+  it("maps an unexpected error to the safest source, never to a success", async () => {
+    const server = serverWith(TEST_POLICY);
+    server.getLedgerEntries = async () => {
+      throw "unexpected non-Error failure";
+    };
+    server.getContractData = async () => {
+      throw "unexpected non-Error failure";
+    };
+    const preview = await previewSetPolicy({ server, guard: GUARD, policy: TEST_POLICY });
+
+    assert.equal(preview.valid, false);
+    assert.ok(preview.failures.length > 0);
+    assert.ok(
+      preview.failures.every((failure) => failure.source === "preview"),
+      "an unknown failure must map to the preview source",
+    );
+    assert.ok(
+      preview.failures.some((failure) =>
+        /preview current policy read failed: unexpected non-Error failure/.test(failure.message),
+      ),
+    );
+  });
+});
+
+/**
  * Forgery and brand-scope tests for `isAdminOpOutcome()` (issue #735).
  *
  * Documented scope: the `AdminOpOutcome` unique-symbol brand is a TypeScript

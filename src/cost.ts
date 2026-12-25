@@ -1395,7 +1395,9 @@ export class CostPreChecker {
    * quotes the configured Soroban percentile; any failure — transport, malformed
    * distribution, unusable value — falls back to the fixed fee with an explicit
    * `fallbackReason`, never a silent substitution and never an exception that
-   * would turn a priced call into a crash.
+   * would turn a priced call into a crash. A zero or negative percentile value
+   * is rejected as unusable so a failed or partial response can never price a
+   * transaction at zero.
    */
   private async resolveFeePricing(): Promise<ResolvedFeePricing> {
     const provider = this.feeStatsProvider;
@@ -1411,14 +1413,17 @@ export class CostPreChecker {
       const stats = await provider();
       const raw = stats?.sorobanInclusionFee?.[percentile];
       let inclusionFeeStroops: bigint;
-      if (typeof raw === "bigint" && raw >= 0n) inclusionFeeStroops = raw;
-      else if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0)
+      if (typeof raw === "bigint" && raw > 0n) inclusionFeeStroops = raw;
+      else if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0)
         inclusionFeeStroops = BigInt(raw);
-      else if (typeof raw === "string" && /^\d+$/.test(raw)) inclusionFeeStroops = BigInt(raw);
-      else
+      else if (typeof raw === "string" && /^\d+$/.test(raw) && BigInt(raw) > 0n)
+        inclusionFeeStroops = BigInt(raw);
+      else {
+        const rendered = typeof raw === "bigint" ? `${raw}n` : JSON.stringify(raw);
         throw new Error(
-          `sorobanInclusionFee.${percentile} is not a non-negative integer (${JSON.stringify(raw)})`,
+          `sorobanInclusionFee.${percentile} is not a positive integer (${rendered})`,
         );
+      }
 
       const feeStatsLedger = feeStatsLedgerOf(stats.latestLedger);
       return {

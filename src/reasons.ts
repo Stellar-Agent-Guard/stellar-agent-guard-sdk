@@ -23,7 +23,12 @@
  * parity test is bidirectional: a glossary reason without SDK guidance fails,
  * and an SDK reason the glossary does not list fails too.
  */
-import { GuardError, type GuardErrorJSON } from "./errors.ts";
+import {
+  GuardError,
+  errorRetryableFlag,
+  guardErrorDocsUrl,
+  type GuardErrorJSON,
+} from "./errors.ts";
 import type { PolicyRuleId } from "./policy.ts";
 
 export const GUARD_REASON_CODES = {
@@ -512,6 +517,8 @@ export class GuardBlockedError extends GuardError {
     return {
       name: this.name,
       message: this.message,
+      docsUrl: guardErrorDocsUrl(this.name),
+      retryable: errorRetryableFlag(this),
       reason: this.reason,
       code: this.code,
       explanation: this.explanation,

@@ -18,18 +18,25 @@ import {
   ConcurrentTelemetryStreamError,
   ContractResponseError,
   FeeCapExceededError,
+  GUARD_ERROR_DOCS_BASE_URL,
+  GUARD_ERROR_CODES,
   GuardBlockedError,
   GuardError,
+  GUARD_REASON_CODES,
   GuardUndeterminedError,
   HeartbeatBlockedError,
   HeartbeatDryRunError,
   HeartbeatIntervalError,
+  HeartbeatStateStoreError,
   InvalidFeeCeilingError,
   InvalidInputError,
   InvokeRetryError,
+  isGuardError,
+  isRetryable,
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   PreFlightUndeterminedError,
   RateLimitedError,
@@ -39,8 +46,14 @@ import {
   SimulationError,
   decodeCheckResult,
   decodePolicy,
+  guardErrorDocsAnchor,
+  guardErrorDocsUrl,
+  toUserMessage,
+  type GuardReason,
 } from "../../src/index.ts";
+import { anchorsOf } from "../../scripts/check-doc-links.ts";
 import * as sdk from "../../src/index.ts";
+import { guardErrorToJSON, parseRetryAfterMs } from "../../src/errors.ts";
 
 describe("typed guard errors", () => {
   it("puts every public SDK error under one GuardError base", () => {
@@ -229,6 +242,10 @@ const ERROR_CASES: Array<[string, () => Error]> = [
     () => new PolicyFileReadError("read failed", { path: "/tmp/p.json", code: "ENOENT" }),
   ],
   [
+    "PolicyFileTooLargeError",
+    () => new PolicyFileTooLargeError({ path: "/tmp/p.json", size: 20, maxBytes: 10 }),
+  ],
+  [
     "PolicyValidationError",
     () =>
       new PolicyValidationError("invalid policy", {
@@ -267,6 +284,14 @@ const ERROR_CASES: Array<[string, () => Error]> = [
     () => new HeartbeatDryRunError({ verdict: "blocked", reason: "paused", detail: null }),
   ],
   ["HeartbeatIntervalError", () => new HeartbeatIntervalError(10, 10n, 2000)],
+  [
+    "HeartbeatStateStoreError",
+    () =>
+      new HeartbeatStateStoreError("heartbeat state store is corrupt", {
+        path: "/tmp/heartbeat-state.json",
+        code: "EHEARTBEATSTATE",
+      }),
+  ],
   [
     "RpcTimeoutError",
     () => new RpcTimeoutError({ stage: "pre-flight", aborted: false, timeoutMs: 1000 }),
@@ -322,8 +347,35 @@ describe("guard error JSON serialization (#477)", () => {
       assert.equal(json["message"], error.message);
       assert.equal(typeof json["message"], "string");
       assert.ok((json["message"] as string).length > 0);
+      assert.equal(json["docsUrl"], guardErrorDocsUrl(error.name));
+      assert.ok(
+        (json["docsUrl"] as string).startsWith(`${GUARD_ERROR_DOCS_BASE_URL}#`),
+        "docsUrl must be built from the one documented base",
+      );
     });
   }
+
+  it("maps every exported error class to a reachable docs/errors.md anchor", () => {
+    const anchors = anchorsOf(readFileSync(resolve(process.cwd(), "docs/errors.md"), "utf8"));
+    const missing = ERROR_CASES.filter(([name]) => !anchors.has(guardErrorDocsAnchor(name))).map(
+      ([name]) => `${name} -> ${guardErrorDocsUrl(name)}`,
+    );
+    assert.deepEqual(
+      missing,
+      [],
+      `error classes without a docs/errors.md anchor:\n${missing.join("\n")}`,
+    );
+    assert.equal(guardErrorDocsAnchor("GuardError"), "guarderror");
+    assert.equal(
+      guardErrorDocsUrl("SignerTimeoutError"),
+      `${GUARD_ERROR_DOCS_BASE_URL}#signertimeouterror`,
+    );
+    assert.equal(
+      anchors.has(guardErrorDocsAnchor("UndocumentedFutureError")),
+      false,
+      "a new error class without a documented section must fail the anchor check",
+    );
+  });
 
   it("stringifies bigint fee fields instead of throwing", () => {
     const json = JSON.parse(
@@ -442,9 +494,120 @@ describe("guard error JSON serialization (#477)", () => {
     }).toJSON();
 
     assert.equal(json["name"], "GuardBlockedError");
+    assert.equal(json["docsUrl"], guardErrorDocsUrl("GuardBlockedError"));
     assert.equal(json["reason"], "recipient_not_allowed");
     assert.equal(json["code"], 21);
     assert.equal(json["stage"], "preflight");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                 frozen public error-code tuple (issue #668)                 */
+/* -------------------------------------------------------------------------- */
+
+describe("GUARD_ERROR_CODES tuple (#668)", () => {
+  it("is frozen and exported from the package root", () => {
+    assert.ok(Array.isArray(GUARD_ERROR_CODES));
+    assert.ok(Object.isFrozen(GUARD_ERROR_CODES));
+    assert.ok(GUARD_ERROR_CODES.length > 0);
+  });
+
+  it("contains every fixed code and kind used by an exported error class", () => {
+    const seen = new Set<string>();
+    for (const [name, create] of ERROR_CASES) {
+      const instance = create() as unknown as { code?: unknown; kind?: unknown };
+      const code = instance.code;
+      const kind = instance.kind;
+      const isPlatformErrno = instance instanceof PolicyFileReadError;
+      // PolicyFileReadError classes carry platform errno strings, not SDK codes.
+      if (!isPlatformErrno && typeof code === "string") seen.add(code);
+      if (typeof kind === "string") seen.add(kind);
+      if (name === "PolicyFileTooLargeError") assert.equal(code, "EFBIG");
+    }
+    assert.deepEqual(
+      [...seen].sort(),
+      [...GUARD_ERROR_CODES].sort(),
+      "update GUARD_ERROR_CODES (or the class literal) so both lists match",
+    );
+  });
+
+  it("matches the docs/errors.md error-code table", () => {
+    const doc = readFileSync(resolve(process.cwd(), "docs/errors.md"), "utf8");
+    const start = doc.indexOf("\n## Error codes\n");
+    assert.notEqual(start, -1, 'docs/errors.md must contain an "## Error codes" section');
+    const section = doc.slice(start).split(/\n## /)[1] ?? "";
+    const documented = [...section.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]!);
+    assert.deepEqual([...documented].sort(), [...GUARD_ERROR_CODES].sort());
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                user-facing error messages (issue #669)                    */
+/* -------------------------------------------------------------------------- */
+
+const ADDRESS_PATTERN = /\b[GC][A-Z2-7]{55}\b/;
+const HASH_PATTERN = /\b[0-9a-f]{64}\b/i;
+const STACK_PATTERN = /\n\s+at\s+.+:\d+:\d+/;
+
+function assertSafeUserMessage(message: { message: string; nextStep: string }): void {
+  assert.ok(message.message.length > 0);
+  assert.ok(message.nextStep.length > 0);
+  assert.doesNotMatch(message.message, ADDRESS_PATTERN);
+  assert.doesNotMatch(message.message, HASH_PATTERN);
+  assert.doesNotMatch(message.message, STACK_PATTERN);
+  assert.doesNotMatch(message.nextStep, ADDRESS_PATTERN);
+  assert.doesNotMatch(message.nextStep, HASH_PATTERN);
+  assert.doesNotMatch(message.nextStep, STACK_PATTERN);
+}
+
+describe("toUserMessage (#669)", () => {
+  it("gives every exported error class a user sentence and next step", () => {
+    for (const [name, create] of ERROR_CASES) {
+      const error = create();
+      const result = toUserMessage(error);
+      assertSafeUserMessage(result);
+      assert.notEqual(result.message, "Something went wrong.", `generic fallback for ${name}`);
+      assert.equal(result.originalMessage, error.message);
+    }
+  });
+
+  it("gives every guard reason a user sentence and one next step", () => {
+    for (const reason of Object.keys(GUARD_REASON_CODES) as GuardReason[]) {
+      const blocked = toUserMessage(new GuardBlockedError({ reason, stage: "preflight" }));
+      assertSafeUserMessage(blocked);
+      assert.notEqual(blocked.message, "The guard stopped this action.", `fallback for ${reason}`);
+
+      const heartbeat = toUserMessage(new HeartbeatBlockedError({ reason }));
+      assertSafeUserMessage(heartbeat);
+      assert.notEqual(
+        heartbeat.message,
+        "The guard refused the heartbeat.",
+        `fallback for ${reason}`,
+      );
+    }
+  });
+
+  it("falls back to a generic sentence that leaks no internals", () => {
+    const hostile = new Error(
+      "request failed for GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ " +
+        "hash " +
+        "a".repeat(64) +
+        "\n    at doWork (/srv/app/secret.ts:10:5)",
+    );
+    for (const input of [hostile, null, undefined, {}, "boom", 42]) {
+      const result = toUserMessage(input);
+      assert.equal(result.message, "Something went wrong.");
+      assert.equal(result.nextStep, "Try again. If it still fails, contact support.");
+      assertSafeUserMessage(result);
+      assert.ok(!JSON.stringify({ ...result, originalMessage: "" }).includes("GA7QYNF7"));
+    }
+  });
+
+  it("is pure: the error is unchanged and repeated calls are equal", () => {
+    const error = new GuardBlockedError({ reason: "paused", stage: "preflight" });
+    const before = error.message;
+    assert.deepEqual(toUserMessage(error), toUserMessage(error));
+    assert.equal(error.message, before);
   });
 });
 
@@ -615,5 +778,162 @@ describe("docs/errors.md error catalog coverage (#739)", () => {
       ),
       `expected failure naming SignerTimeoutError and signer_timeout, got: ${JSON.stringify(problems)}`,
     );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              RateLimitedError Retry-After parsing (#670)                  */
+/* -------------------------------------------------------------------------- */
+
+describe("RateLimitedError Retry-After parsing (#670)", () => {
+  // Fixed clock: results must not depend on the wall clock.
+  const NOW = Date.parse("2026-12-22T12:00:00.000Z");
+
+  it("parses numeric seconds to milliseconds", () => {
+    assert.equal(parseRetryAfterMs("2", NOW), 2000);
+    assert.equal(parseRetryAfterMs("1.5", NOW), 1500);
+    assert.equal(parseRetryAfterMs("0", NOW), 0);
+    assert.equal(parseRetryAfterMs(3, NOW), 3000);
+  });
+
+  it("parses an HTTP date relative to the fixed clock", () => {
+    const future = new Date(NOW + 5000).toUTCString();
+    assert.equal(parseRetryAfterMs(future, NOW), 5000);
+  });
+
+  it("clamps a past HTTP date to zero instead of a negative delay", () => {
+    const past = new Date(NOW - 60_000).toUTCString();
+    assert.equal(parseRetryAfterMs(past, NOW), 0);
+  });
+
+  it("ignores a malformed value and leaves the delay unspecified (null)", () => {
+    assert.equal(parseRetryAfterMs("soon", NOW), null);
+    assert.equal(parseRetryAfterMs("", NOW), null);
+    assert.equal(parseRetryAfterMs("   ", NOW), null);
+    assert.equal(parseRetryAfterMs({}, NOW), null);
+    assert.equal(parseRetryAfterMs(null, NOW), null);
+  });
+
+  it("returns null when the header is absent", () => {
+    assert.equal(parseRetryAfterMs(undefined, NOW), null);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*             Cause-chain preservation and cycle safety (#666)               */
+/* -------------------------------------------------------------------------- */
+
+describe("guardErrorToJSON cause chains (#666)", () => {
+  interface CauseSummary {
+    name?: string;
+    message?: string;
+    cause?: CauseSummary | string;
+  }
+
+  it("keeps three cause levels in order and states the maximum depth policy", () => {
+    // Maximum depth policy: up to three nested cause levels (depths 0, 1, 2)
+    // are serialized; a deeper cause is omitted.
+    const level3 = new Error("level 3");
+    const level2 = new Error("level 2", { cause: level3 });
+    const level1 = new Error("level 1", { cause: level2 });
+    const level4 = new Error("level 4");
+    level3.cause = level4;
+
+    const json = JSON.parse(
+      JSON.stringify(new GuardUndeterminedError("root", { cause: level1 })),
+    ) as { cause: CauseSummary };
+
+    assert.equal(json.cause.message, "level 1");
+    assert.equal((json.cause.cause as CauseSummary).message, "level 2");
+    assert.equal(((json.cause.cause as CauseSummary).cause as CauseSummary).message, "level 3");
+    assert.equal(
+      "cause" in ((json.cause.cause as CauseSummary).cause as CauseSummary),
+      false,
+      "a fourth cause level is past the maximum depth and omitted",
+    );
+  });
+
+  it("terminates a cyclic cause with a marker instead of recursing", () => {
+    const loop = new Error("loop");
+    loop.cause = loop;
+    const json = JSON.parse(
+      JSON.stringify(new GuardUndeterminedError("root", { cause: loop })),
+    ) as { cause: CauseSummary };
+
+    assert.equal(json.cause.message, "loop");
+    assert.equal(json.cause.cause, "[circular]");
+  });
+
+  it("preserves a non-Error string cause as a string", () => {
+    const json = JSON.parse(
+      JSON.stringify(new GuardUndeterminedError("root", { cause: "connection reset" })),
+    ) as { cause: unknown };
+    assert.equal(json.cause, "connection reset");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              Serialized retryable flag and isGuardError (#665/#667)        */
+/* -------------------------------------------------------------------------- */
+
+describe("serialized retryable flag (#665)", () => {
+  it("agrees with isRetryable() for every error class", () => {
+    for (const [name, create] of ERROR_CASES) {
+      const error = create();
+      const json = JSON.parse(JSON.stringify(error)) as { retryable?: unknown };
+      assert.equal(typeof json.retryable, "boolean", name);
+      assert.equal(json.retryable, isRetryable(error), name);
+    }
+  });
+
+  it("is false for unknown errors, matching fail-closed behaviour", () => {
+    assert.equal(guardErrorToJSON(new Error("unknown")).retryable, false);
+    assert.equal(isRetryable(new Error("unknown")), false);
+  });
+});
+
+describe("isGuardError() predicate (#667)", () => {
+  it("returns true for every SDK error class", () => {
+    for (const [name, create] of ERROR_CASES) {
+      assert.equal(isGuardError(create()), true, name);
+    }
+  });
+
+  it("rejects a plain object that copies the error fields", () => {
+    const genuine = new PolicyDecodeError("bad policy", { path: "assets[0]" });
+    const lookalike = { ...genuine, name: genuine.name, message: genuine.message };
+    assert.equal(isGuardError(lookalike), false);
+  });
+
+  it("never throws for null, primitives, hostile getters or proxies", () => {
+    const throwing = Object.defineProperty({}, "brand", {
+      get(): never {
+        throw new Error("getter");
+      },
+    });
+    const proxy = new Proxy(
+      {},
+      {
+        get(): never {
+          throw new Error("proxy");
+        },
+      },
+    );
+    const inputs: unknown[] = [
+      null,
+      undefined,
+      0,
+      "error",
+      true,
+      Symbol("s"),
+      () => {},
+      {},
+      throwing,
+      proxy,
+    ];
+    for (const input of inputs) {
+      assert.doesNotThrow(() => isGuardError(input));
+      assert.equal(isGuardError(input), false);
+    }
   });
 });
