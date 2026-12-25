@@ -76,6 +76,11 @@ describe("unified test-runner configuration", () => {
     assert.equal(TEST_PROJECTS.unit?.needsEnvFile, false);
   });
 
+  it("enables the offline guard for the unit project only", () => {
+    assert.equal(TEST_PROJECTS.unit?.offlineGuard, true);
+    assert.equal(TEST_PROJECTS.integration?.offlineGuard, false);
+  });
+
   it("uses `all` as the selector that runs every configured project", () => {
     assert.equal(ALL_PROJECTS, "all");
     assert.equal(ALL_PROJECTS in TEST_PROJECTS, false, "`all` is a selector, not a project");
