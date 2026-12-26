@@ -98,6 +98,13 @@ Exit status `0`. The production tree currently has no known advisories. This is
 a point-in-time fact, not a guarantee: the gate below re-checks on every pull
 request.
 
+### Supply-chain provenance
+
+Releases are published with `npm publish --provenance` from `.github/workflows/publish.yml`
+(GitHub Actions OIDC, `id-token: write` on the publish job only), linking the tarball to this
+repository and workflow run. Consumers verify with `npm audit signatures`; see
+[Verifying package provenance](releasing.md#verifying-package-provenance).
+
 ## Dependency range: caret policy (historical baseline `^17.0.1`)
 
 **Decision: keep the floating `^17.0.1` range; do not pin an exact version.**

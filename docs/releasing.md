@@ -116,7 +116,7 @@ Checklist:
 
 Pushing a `v*` tag triggers [`publish.yml`](../.github/workflows/publish.yml):
 it re-runs typecheck, lint, unit tests, verifies the tag matches
-`package.json`, then runs `npm publish --access public` with `NPM_TOKEN`. The
+`package.json`, then runs `npm publish --access public --provenance` with `NPM_TOKEN` (falling back to the plain token publish if provenance is unavailable). The
 two-person note: publishing is deliberately bottlenecked on the maintainer's
 npm 2FA/automation-token setup — a second person cannot publish without it, and
 that credential is **outside this repo** by design. Do not work around a missing
@@ -168,6 +168,21 @@ npm view stellar-agent-guard-sdk version   # must print the tag's version
 npm view stellar-agent-guard-sdk dist.tarball
 npm view stellar-agent-guard-sdk files     # spot-check the published set
 ```
+
+### Verifying package provenance
+
+Only the `publish` job holds `id-token: write`; no other workflow gains it. After a
+release, confirm the attestation exists and verifies:
+
+```bash
+npm view stellar-agent-guard-sdk dist.attestations   # lists the provenance attestation URL
+npm audit signatures                                 # run in a project that depends on the SDK
+```
+
+In the attestation, the issuer should be `https://token.actions.githubusercontent.com`
+and the workflow path `.github/workflows/publish.yml`. A release published through the
+token fallback has no attestation; the workflow logs a `provenance publish failed`
+warning when that happens.
 
 Then smoke-install in a scratch directory:
 

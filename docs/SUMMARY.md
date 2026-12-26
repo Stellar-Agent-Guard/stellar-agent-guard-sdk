@@ -5,6 +5,7 @@
 * [Reason codes](reason-codes.md)
 * [Installation](installation.md)
 * [Runtime and Bundler Support](runtime-support.md)
+* [Bundler Compatibility](bundler-compatibility.md)
 * [Concepts](concepts/)
   * [Pre-Flight Interception](concepts/pre-flight-interception.md)
   * [Simulation Cost Pre-Checking](concepts/simulation-cost-pre-checking.md)

@@ -19,6 +19,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # npm provenance attestation; granted to this job only
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -106,7 +109,11 @@ jobs:
           if-no-files-found: error
 
       - name: publish
-        run: npm publish "$RELEASE_TARBALL" --access public
+        run: |
+          if ! npm publish "$RELEASE_TARBALL" --access public --provenance; then
+            echo "::warning title=provenance publish failed::Falling back to standard token publish without provenance"
+            npm publish "$RELEASE_TARBALL" --access public
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

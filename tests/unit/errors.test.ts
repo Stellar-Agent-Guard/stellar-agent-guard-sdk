@@ -937,3 +937,81 @@ describe("isGuardError() predicate (#667)", () => {
     }
   });
 });
+
+describe("public error message snapshots (#491)", () => {
+  // Messages may still change in a minor release, but never silently: the exact
+  // strings below are the pinned default shapes, so changing one means editing
+  // this table in the same pull request.
+  const PINNED_MESSAGES: Array<[string, () => Error, string]> = [
+    [
+      "InvalidInputError",
+      () => new InvalidInputError("field", "rule", "detail"),
+      "Invalid input for 'field': violates rule 'rule' (detail)",
+    ],
+    [
+      "InvalidFeeCeilingError",
+      () => new InvalidFeeCeilingError("maxFeeCap", -1n),
+      "Invalid input for 'maxFeeCap': violates rule 'non_negative_bigint' (expected a non-negative bigint, got -1n)",
+    ],
+    [
+      "PolicyFileTooLargeError",
+      () => new PolicyFileTooLargeError({ path: "/tmp/p.json", size: 20, maxBytes: 10 }),
+      "policy file '/tmp/p.json' is 20 bytes, exceeding the maximum of 10 bytes",
+    ],
+    ["GuardError", () => new GuardError("base message"), "base message"],
+    [
+      "GuardUndeterminedError",
+      () => new GuardUndeterminedError("could not classify"),
+      "stellar-agent-guard could not determine this action's status\ncould not classify",
+    ],
+  ];
+
+  for (const [name, create, message] of PINNED_MESSAGES) {
+    it(`${name} keeps its pinned default message`, () => {
+      assert.equal(create().message, message);
+    });
+  }
+
+  for (const [name, create] of ERROR_CASES) {
+    it(`${name} snapshot is readable and free of addresses, hashes and XDR`, () => {
+      const error = create();
+      const snapshot = JSON.parse(JSON.stringify(error)) as Record<string, unknown>;
+
+      assert.equal(snapshot["name"], name);
+      assert.equal(snapshot["message"], error.message);
+      assert.equal(typeof snapshot["message"], "string");
+
+      // `code`, `rule`, `path` and `stage` survive serialization wherever the
+      // class carries them.
+      for (const key of ["code", "rule", "path", "stage"] as const) {
+        const value = (error as unknown as Record<string, unknown>)[key];
+        if (Object.hasOwn(error, key) && (typeof value === "string" || typeof value === "number")) {
+          assert.ok(key in snapshot, `${name}: "${key}" must be present in the snapshot`);
+        }
+      }
+
+      const message = String(snapshot["message"]);
+      assert.doesNotMatch(message, /\bG[A-Z2-7]{55}\b/, `${name}: message embeds an address`);
+      assert.doesNotMatch(message, /\b[0-9a-fA-F]{64}\b/, `${name}: message embeds a hash`);
+      assert.doesNotMatch(message, /AAAA[A-Za-z0-9+/=]{40,}/, `${name}: message embeds XDR`);
+    });
+  }
+
+  it("keeps the same snapshot for a representative runtime throw", () => {
+    assert.throws(
+      () => {
+        throw new InvalidInputError("amount", "positive", "got -5");
+      },
+      (error: unknown) => {
+        const snapshot = JSON.parse(JSON.stringify(error)) as Record<string, unknown>;
+        assert.equal(snapshot["name"], "InvalidInputError");
+        assert.equal(snapshot["rule"], "positive");
+        assert.equal(
+          snapshot["message"],
+          "Invalid input for 'amount': violates rule 'positive' (got -5)",
+        );
+        return true;
+      },
+    );
+  });
+});
