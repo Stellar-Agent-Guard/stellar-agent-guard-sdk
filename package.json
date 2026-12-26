@@ -94,6 +94,7 @@
     "check:bundle-size": "node scripts/check-bundle-size.mjs",
     "check:attw": "node --import tsx scripts/check-attw.ts",
     "check:doc-links": "node scripts/check-doc-links.ts",
+    "docs:api": "node --import tsx scripts/build-api-docs.ts",
     "test:smoke": "node --input-type=module -e \"import('./dist/index.js').then(m => { if (!m.PreFlightInterceptor) throw new Error('Missing PreFlightInterceptor'); console.log('ESM export-map resolution smoke test passed: ' + Object.keys(m).length + ' exports found'); })\"",
     "bench": "node --import tsx benches/check-decode.bench.ts",
     "bench:compare": "node --import tsx scripts/compare-benchmarks.ts",
@@ -123,6 +124,7 @@
     "prettier": "^3.6.2",
     "tinybench": "^6.2.0",
     "tsx": "^4.23.13",
+    "typedoc": "^0.28.20",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.70.0"
   }

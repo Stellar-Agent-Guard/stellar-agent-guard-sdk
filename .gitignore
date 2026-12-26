@@ -12,3 +12,6 @@ build/
 .DS_Store
 *.tsbuildinfo
 coverage/
+
+# Generated TypeDoc API reference (npm run docs:api); never committed.
+docs/generated/

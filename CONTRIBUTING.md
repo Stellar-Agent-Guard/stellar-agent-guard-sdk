@@ -214,6 +214,22 @@ Version bumps, tags, npm publish, and the 0.x breaking-change policy are
 documented in [`docs/releasing.md`](docs/releasing.md) — publishing itself is
 maintainer-only (npm 2FA/automation token, outside this repo).
 
+## API reference (TypeDoc)
+
+`npm run docs:api` builds an HTML API reference for everything exported from
+`src/index.ts` (configured in `typedoc.json`) into `docs/generated/`. The output
+is git-ignored, is never committed, and is not part of the published package
+(`files` only ships `dist`, `README.md` and `LICENSE`).
+
+- **Regenerate it** whenever you add, rename or change the signature of an
+  export, or edit a doc comment on one.
+- **Every export needs a doc comment.** The build fails on a new exported symbol
+  without documentation (and on any other new TypeDoc warning). Existing gaps are
+  listed in `scripts/api-docs-baseline.json`; that list may only shrink —
+  document the symbol and delete its entry rather than adding to it.
+- The hand-written pages under `docs/` remain the curated reference
+  ([`docs/api-reference.md`](docs/api-reference.md)); the generated output is for
+  local browsing.
 ## Local gates before pushing
 
 ```bash
@@ -260,6 +276,7 @@ Every contributor-facing `package.json` script is listed below with its purpose 
 | `check:bundle-size` | Check built root and `./fs` bundle sizes against `scripts/bundle-size.budget.json`. | `ci` (Linux) |
 | `check:attw` | Run `@arethetypeswrong/cli` to validate ESM and type resolution. | `ci` (Linux) |
 | `check:doc-links` | Check relative Markdown links and heading anchors across root docs and `docs/`. | `links` workflow (docs PRs/weekly) & `npm test` |
+| `docs:api` | Build the TypeDoc API reference into `docs/generated/` (git-ignored); fails on a new undocumented export. | local only |
 | `test:smoke` | Run post-build ESM smoke test importing `./dist/index.js`. | `ci` (Linux) |
 | `bench` | Run the decode-path microbenchmark. | No (local only) |
 | `bench:compare` | Compare current benchmark timings against the committed baseline. | `ci` (Linux) & `bench` job (informational) |
