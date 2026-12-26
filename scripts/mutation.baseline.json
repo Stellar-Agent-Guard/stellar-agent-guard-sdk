@@ -1,11 +1,24 @@
 {
-  "_note": "Informational sampled-mutation baseline for src/preflight.ts, src/policy.ts and src/invoke.ts. Not a merge gate. Re-measure when the targets, mutators, sample seed/size, selected tests or Node major version changes.",
+  "_note": "Informational sampled-mutation baseline for src/preflight.ts, src/policy.ts and src/invoke.ts (the headline score), plus a separate src/events.ts telemetry-decoder entry. Not a merge gate. Re-measure when the targets, mutators, sample seed/size, selected tests or Node major version changes.",
   "scoreKind": "deterministic sample",
   "seed": 489,
   "limit": 60,
-  "targets": ["src/preflight.ts", "src/policy.ts", "src/invoke.ts"],
+  "targets": ["src/preflight.ts", "src/policy.ts", "src/invoke.ts", "src/events.ts"],
   "families": ["conditional-boundary", "boolean-literal", "negation"],
   "score": 0.6333,
   "measuredAt": "2026-11-20",
-  "break": null
+  "break": null,
+  "eventsTarget": {
+    "command": "npm run test:mutation -- --file=events --limit=11",
+    "seed": 489,
+    "sampled": 11,
+    "killed": 9,
+    "survived": 2,
+    "score": 0.8182,
+    "measuredAt": "2026-12-26",
+    "survivors": [
+      "src/events.ts:106 conditional-boundary `>` -> `>=` (rawReason.length > 0 after a truthiness check; likely an equivalent mutant)",
+      "src/events.ts:226 boolean-literal `false` -> `true` (the `ok` flag of the topics-stage decode failure is not asserted)"
+    ]
+  }
 }

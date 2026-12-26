@@ -251,7 +251,9 @@ Every contributor-facing `package.json` script is listed below with its purpose 
 | `test:coverage:floor` | Enforce per-file `c8` coverage thresholds on `src/preflight.ts`, `src/policy.ts`, and `src/invoke.ts`. | `ci` (Linux) |
 | `test:mutation` | Run the deterministic 60-mutant sample against verdict-critical modules. | `mutation` (scheduled/manual; informational) |
 | `test:mutation:list` | List candidate mutation sites without executing tests. | No (local only) |
+| `test:repeat` | Run the unit suite repeatedly (default 20, `--times N`, max 50), printing iteration and seed, stopping at the first failure, to expose flaky tests. | No (local only) |
 | `test:exports` | Pack the tarball and verify every declared `exports` entry resolves. | `ci` (Linux) |
+| `exports:print` | Print every resolved `exports` subpath, its targets and whether each exists in `dist/`; exits non-zero if a target is missing. | No (local only) |
 | `test:pack` | Assert the npm tarball ships only `dist/` and package metadata. | `ci` (Linux & Windows), `release-dry-run` |
 | `test:packed-install` | Install the packed tarball in an isolated directory and verify consumer imports. | `ci` (Linux & Windows) |
 | `test:types` | Run `expect-type` type-level regression tests against public exports. | `ci` (Linux) |
