@@ -27,6 +27,7 @@
   * [MCP Example](examples/mcp.md)
   * [HTTP Service Example](examples/http-service.md)
 * [Policy Cookbook](policy-cookbook.md)
+* [Choosing a Policy Preset Safely](policy-presets-guide.md)
 * [Running an Agent 24/7](agent-runtime.md)
 * [Heartbeat Cadence](heartbeat-cadence.md)
 * [Admin Incident Runbook](admin-incident-runbook.md)
