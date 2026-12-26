@@ -2,7 +2,10 @@
 
 This document records the SDK's runtime supply-chain surface, what is actually
 used from it, how the dependency range is governed, and where the automated
-dependency gate lives. It is the answer to issue #84.
+dependency gate lives. It is the answer to issue #84. For the architecture
+decision record covering why `@stellar/stellar-sdk` is the sole runtime
+dependency, the alternatives rejected, and the conditions that would reopen the
+rule, see [ADR: Single Runtime Dependency](adr-single-dependency.md).
 
 ## The single runtime dependency
 
@@ -82,7 +85,7 @@ practical mitigations, if weight ever becomes a concern, are to import from the
 subpaths (`/rpc`, `/xdr`) and to keep the SDK ESM-only so bundlers can do their
 job; neither changes today's correctness.
 
-## Audit result and provenance
+## Audit result
 
 `npm audit --omit=dev` (production tree only), run against the committed
 lockfile, returns verbatim:
@@ -95,17 +98,14 @@ Exit status `0`. The production tree currently has no known advisories. This is
 a point-in-time fact, not a guarantee: the gate below re-checks on every pull
 request.
 
-### Supply-chain provenance verification
+### Supply-chain provenance
 
-To ensure consumers have an unbroken cryptographic link between the published npm tarball and this repository's CI/CD release workflow, publishing runs with `--provenance` enabled via GitHub Actions OIDC (`id-token: write`). Consumers can verify provenance using:
+Releases are published with `npm publish --provenance` from `.github/workflows/publish.yml`
+(GitHub Actions OIDC, `id-token: write` on the publish job only), linking the tarball to this
+repository and workflow run. Consumers verify with `npm audit signatures`; see
+[Verifying package provenance](releasing.md#verifying-package-provenance).
 
-```bash
-npm audit signatures
-```
-
-This validates that the published package artifact was built directly from the verified workflow and repository commit without manual tampering.
-
-## Dependency range: keep the caret (`^17.0.1`)
+## Dependency range: caret policy (historical baseline `^17.0.1`)
 
 **Decision: keep the floating `^17.0.1` range; do not pin an exact version.**
 
@@ -129,6 +129,48 @@ Do not "panic-pin". If an upstream 17.x release ever regresses, the correct
 response is to constrain the range deliberately with a recorded reason, not to
 default to an exact pin.
 
+## Contributor dependency update policy (issue #700)
+
+**Allowed range.** The only production dependency is `@stellar/stellar-sdk`, currently
+declared as `^17.3.0` in `package.json`. Keep the caret within major version 17:
+this library lets downstream applications resolve compatible 17.x updates and
+deduplicate SDK instances. Do not silently broaden to 18.x or pin to an exact
+release. A major upgrade or temporary range restriction requires an explicit
+compatibility/security rationale and maintainer approval. The older 17.0.1
+snapshot elsewhere on this page is historical; the manifest and committed
+lockfile are authoritative for current versions.
+
+**Every dependency PR (runtime or development):**
+1. Describe the package, old/new resolved versions, why it is needed, and
+   whether it changes the published runtime tree. Commit `package.json` and
+   `package-lock.json` together; use `npm install` to update the lockfile,
+   then `npm ci` to verify a reproducible clean install.
+2. Include `npm audit --omit=dev` and `npm audit` output (or a documented
+   advisory/mitigation), plus the result of the
+   [dependency-review workflow](../.github/workflows/dependency-review.yml).
+   Never hide audit failures with `|| true`.
+3. Run `npm run typecheck`, `npm run lint`, `npm test`,
+   `npm run check:docs` and `npm run build`; attach results to the PR.
+   A maintainer reviews and approves the dependency change before merging.
+
+**Runtime dependency bump:** additionally run `npm run test:integration`,
+`npm run test:packed-install`, `npm run test:types:packed` and
+`npm run test:browser`; inspect the resulting dependency graph and
+public API compatibility. Changes affecting the security-sensitive
+`src/preflight.ts`, `src/invoke.ts`, `src/tx.ts`, `src/policy.ts`,
+`src/admin.ts`, `src/cost.ts`, or the guard-signing/RPC/auth path require
+a fresh live-suite run and its recorded evidence before approval (see
+[CI evidence gate](../.github/workflows/ci.yml) and
+[live suite](../.github/workflows/live-suite.yml)).
+Treat a Stellar SDK runtime bump that can change these behaviors as requiring
+live evidence even if no source file changed.
+
+**Development-only bump:** the shared static, unit, docs, and build checks
+above suffice unless tooling changes published output, types, dependency
+resolution, or enforcement behavior; in those cases apply the runtime checks
+and live-evidence rule. Maintainers approve both categories, and may request
+additional targeted regression tests.
+
 ## Where the gate lives
 
 The dependency gate is [`.github/workflows/dependency-review.yml`](../.github/workflows/dependency-review.yml).
@@ -149,3 +191,27 @@ The dependency gate is [`.github/workflows/dependency-review.yml`](../.github/wo
   check, add `dependency-review` to the branch-protection ruleset — it is kept
   out of `ci.yml` so that the `ci` job stays the single, secret-free required
   check it is documented to be.
+
+## Secret scanning
+
+`npm run check:secrets` runs in both the required `ci` job and the Windows
+offline-gates job. It scans every existing text file tracked by Git and fails
+with a non-zero status when it finds a match. Detection output contains only
+the file, line number and pattern name; it never prints the matched credential
+or source line.
+
+The configured patterns cover:
+
+- Stellar secret seeds (`S` plus 55 Base32 characters) and PEM/OpenSSH private
+  key markers.
+- GitHub personal/OAuth/app/fine-grained token prefixes, AWS access key IDs,
+  Slack tokens, Stripe secret/restricted keys, Google API keys, OpenAI API keys
+  and npm tokens.
+
+This is a best-effort pattern scan, not proof that a repository is secret-free.
+If a match is a false positive, first prefer changing the example so it no
+longer resembles a credential. If a test must preserve a *synthetic* fixture
+value, add an allowlist entry in `scripts/check-secrets.ts` scoped to that exact
+value and exact fixture path, with a justification; do not allowlist a broad
+pattern, directory or real credential. The scanner self-test creates a fake
+seed in memory, so no complete seed needs to be committed as a test vector.

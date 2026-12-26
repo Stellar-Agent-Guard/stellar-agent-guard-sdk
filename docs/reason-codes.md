@@ -9,7 +9,9 @@ that pins each code to the contracts repository.
 
 `tests/unit/reason-code-docs.test.ts` derives the expected set from
 `GUARD_REASON_CODES`, so adding a code without adding its row here fails
-`npm test`.
+`npm test`. For the full step-by-step order of operations (contract first,
+vendored fixtures, SDK table, and tests), see the
+[reason-code checklist](../CONTRIBUTING.md#adding-a-new-reason-code).
 
 ## Policy refusal or account state?
 

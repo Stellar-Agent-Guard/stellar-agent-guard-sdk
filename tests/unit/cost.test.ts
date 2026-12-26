@@ -642,6 +642,22 @@ describe("formatFee", () => {
     assert.equal(formatFee(10_000_001n), "1.0000001");
   });
 
+  it("matches the rounding boundary table with integer-only assertions (#684)", () => {
+    // Every expectation is a string compared with ===; no floating-point value
+    // or arithmetic takes part in building or checking the result.
+    const cases: ReadonlyArray<readonly [bigint, string, string]> = [
+      [0n, "0", "zero is explicit and documented as the minimal whole number"],
+      [1n, "0.0000001", "one stroop renders with all seven decimal places"],
+      [10_000_000n, "1", "exactly one XLM renders without a decimal point"],
+      [1_500_000n, "0.15", "trailing fractional zeros are trimmed"],
+      [12_300_000n, "1.23", "trailing zeros are trimmed after the whole part"],
+      [18_446_744_073_709_551_615n, "1844674407370.9551615", "u64 max stroops"],
+    ];
+    for (const [stroops, expected, label] of cases) {
+      assert.equal(formatFee(stroops), expected, `${label}: ${stroops} stroops`);
+    }
+  });
+
   it("drops trailing fractional zeros (minimal, exact convention)", () => {
     // Documented convention: "0.1", never "0.1000000".
     assert.equal(formatFee(1_000_000n), "0.1");
@@ -1603,5 +1619,97 @@ describe("feeSource: rpc inclusion-fee quotes (issue #445)", () => {
         }),
       InvalidInputError,
     );
+  });
+});
+
+describe("fee-percentile fallback table (#683)", () => {
+  const fixed = BigInt(INCLUSION_FEE);
+  const stats = {
+    sorobanInclusionFee: { p50: "100", p90: 250, p99: 900n },
+    latestLedger: 42,
+  };
+  const percentileCases: ReadonlyArray<readonly ["p50" | "p90" | "p99", bigint]> = [
+    ["p50", 100n],
+    ["p90", 250n],
+    ["p99", 900n],
+  ];
+
+  for (const [percentile, expected] of percentileCases) {
+    it(`quotes ${percentile} as bigint stroops`, async () => {
+      const checker = new CostPreChecker({
+        interceptor: fakeInterceptor(admissible(1_000n)),
+        feeSource: "rpc",
+        percentile,
+        feeStats: async () => stats,
+      });
+      const decision = await checker.check(CALL);
+      assert.equal(decision.kind, "within_budget");
+      assert.equal(typeof decision.inclusionFeeStroops, "bigint");
+      assert.equal(decision.inclusionFeeStroops, expected);
+      assert.equal(decision.totalFeeStroops, 1_000n + expected);
+      assert.equal(decision.provenance?.feeSource, "rpc");
+      assert.equal(decision.provenance?.percentile, percentile);
+    });
+  }
+
+  it("falls back to the fixed fee for an empty stats response, never zero", async () => {
+    const checker = new CostPreChecker({
+      interceptor: fakeInterceptor(admissible(1_000n)),
+      feeSource: "rpc",
+      percentile: "p50",
+      feeStats: async () => ({}),
+    });
+    const decision = await checker.check(CALL);
+    assert.equal(decision.inclusionFeeStroops, fixed);
+    assert.ok(decision.inclusionFeeStroops > 0n);
+    assert.equal(decision.totalFeeStroops, 1_000n + fixed);
+    assert.equal(decision.provenance?.feeSource, "fixed");
+    assert.match(decision.provenance?.fallbackReason ?? "", /sorobanInclusionFee\.p50/);
+  });
+
+  it("falls back when the configured percentile is missing", async () => {
+    const checker = new CostPreChecker({
+      interceptor: fakeInterceptor(admissible(1_000n)),
+      feeSource: "rpc",
+      percentile: "p99",
+      feeStats: async () => ({ sorobanInclusionFee: { p50: "100", p90: "250" } }),
+    });
+    const decision = await checker.check(CALL);
+    assert.equal(decision.inclusionFeeStroops, fixed);
+    assert.equal(decision.provenance?.feeSource, "fixed");
+    assert.equal(decision.provenance?.percentile, "p99");
+    assert.match(decision.provenance?.fallbackReason ?? "", /sorobanInclusionFee\.p99/);
+  });
+
+  it("rejects a zero percentile value and falls back instead of pricing at zero", async () => {
+    for (const zero of [0, 0n, "0"] as const) {
+      const checker = new CostPreChecker({
+        interceptor: fakeInterceptor(admissible(1_000n)),
+        feeSource: "rpc",
+        percentile: "p90",
+        feeStats: async () => ({ sorobanInclusionFee: { p90: zero } }),
+      });
+      const decision = await checker.check(CALL);
+      assert.equal(decision.inclusionFeeStroops, fixed, `zero input ${String(zero)}`);
+      assert.ok(decision.inclusionFeeStroops > 0n);
+      assert.equal(decision.provenance?.feeSource, "fixed");
+      assert.match(decision.provenance?.fallbackReason ?? "", /positive integer/);
+    }
+  });
+
+  it("surfaces a rejected provider as a documented fallback with a reason", async () => {
+    const checker = new CostPreChecker({
+      interceptor: fakeInterceptor(admissible(1_000n)),
+      feeSource: "rpc",
+      percentile: "p50",
+      feeStats: async () => {
+        throw new Error("provider rejected the request");
+      },
+    });
+    const decision = await checker.check(CALL);
+    assert.equal(decision.kind, "within_budget");
+    assert.equal(decision.inclusionFeeStroops, fixed);
+    assert.equal(decision.provenance?.feeSource, "fixed");
+    assert.match(decision.provenance?.fallbackReason ?? "", /provider rejected the request/);
   });
 });

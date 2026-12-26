@@ -21,6 +21,8 @@
  * difference the docs spell out.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import { createLangChainGuardMiddleware } from "../../src/adapters/langchain.ts";
 import { DEFAULT_ADAPTER_TIMEOUT_MS, mapContractCalls } from "../../src/adapters/shared.ts";
@@ -918,6 +920,89 @@ describe("cancellation and timeout forwarding (issue #315)", () => {
       /timeoutMs/,
     );
   });
+});
+
+describe("fail-closed verdict table (issue #663)", () => {
+  const adapters = [
+    { label: "LangChain", name: "langchain" },
+    { label: "ElizaOS", name: "elizaos" },
+    { label: "MCP", name: "mcp" },
+    { label: "Vercel AI SDK", name: "vercelai" },
+  ] as const;
+
+  function parseFailClosedTables(markdown: string): Map<string, Map<string, boolean>> {
+    const start = markdown.indexOf("\n## Fail-closed behaviour by verdict\n");
+    assert.notEqual(start, -1, "framework-adapters.md must have a fail-closed table section");
+    const afterHeading = markdown.slice(start + 1);
+    const nextSection = afterHeading.indexOf("\n## ");
+    const section = nextSection === -1 ? afterHeading : afterHeading.slice(0, nextSection);
+    const tables = new Map<string, Map<string, boolean>>();
+    for (const chunk of section.split(/\n### /).slice(1)) {
+      const lines = chunk.split(/\r?\n/);
+      const heading = (lines[0] ?? "").trim();
+      if (!adapters.some((adapter) => adapter.label === heading)) continue;
+      const rows = new Map<string, boolean>();
+      for (const line of lines) {
+        if (!line.startsWith("|")) continue;
+        if (line.startsWith("| Verdict |") || line.startsWith("| --- |")) continue;
+        const cells = line
+          .split("|")
+          .slice(1, -1)
+          .map((cell) => cell.trim().replace(/^`|`$/g, ""));
+        if (cells.length < 4) continue;
+        const verdict = (cells[0] ?? "").replace(/\*/g, "").toLowerCase();
+        const runs = (cells[3] ?? "").toLowerCase();
+        if (verdict.length === 0) continue;
+        assert.match(runs, /^(yes|no)$/, `row "${verdict}" must state whether the tool body runs`);
+        rows.set(verdict, runs === "yes");
+      }
+      tables.set(heading, rows);
+    }
+    return tables;
+  }
+
+  for (const adapter of adapters) {
+    it(`${adapter.label}: documents allowed, blocked, undetermined, mapping error and timeout`, () => {
+      const tables = parseFailClosedTables(
+        readFileSync(resolve(process.cwd(), "docs/api/framework-adapters.md"), "utf8"),
+      );
+      const rows = tables.get(adapter.label);
+      assert.ok(rows, `${adapter.label} must have a fail-closed table`);
+      assert.deepEqual([...rows.keys()].sort(), [
+        "allowed",
+        "blocked",
+        "mapping error",
+        "timeout",
+        "undetermined",
+      ]);
+      assert.equal(rows.get("allowed"), true, `${adapter.label}: allowed must run the tool body`);
+      for (const verdict of ["blocked", "undetermined", "mapping error", "timeout"]) {
+        assert.equal(
+          rows.get(verdict),
+          false,
+          `${adapter.label}: ${verdict} must not run the tool body`,
+        );
+      }
+    });
+
+    it(`${adapter.label}: halts the tool body when the pre-flight check times out`, async () => {
+      const harness = HARNESSES.find((candidate) => candidate.name === adapter.name)!;
+      const interceptor = {
+        check: async (_call: ContractCall, options?: PreFlightCheckOptions) =>
+          options?.timeoutMs === 10 ? UNDETERMINED : ADMISSIBLE,
+        checkBatch: async (_calls: readonly ContractCall[], options?: PreFlightCheckOptions) => ({
+          admissible: options?.timeoutMs !== 10,
+          overallAdmissible: options?.timeoutMs !== 10,
+          verdicts: [],
+          calls: [],
+          totalEstimatedResourceFee: 0n,
+        }),
+      } as unknown as PreFlightInterceptor;
+      const outcome = await harness.run(SCENARIOS[0]!, {}, { interceptor, timeoutMs: 10 });
+      assert.equal(outcome.entered, 0, "a timed-out pre-flight check entered the tool body");
+      assert.equal(outcome.halted, true);
+    });
+  }
 });
 
 describe("framework-specific refusal shapes stay distinct (issue #317)", () => {

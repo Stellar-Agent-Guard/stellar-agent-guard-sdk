@@ -787,6 +787,152 @@ describe("previewSetPolicy (issue #465)", () => {
 });
 
 /**
+ * `PolicyPreviewFailureSource` mapping (issue #679).
+ *
+ * Each failure source is produced by a controlled input, and the returned
+ * source, rule and message identify the stage that failed. What a dashboard
+ * should do for each source:
+ *
+ * - `sdk`: highlight the named policy field for the operator to fix.
+ * - `encoding`: the draft cannot be represented on the wire; fix the field or
+ *   the editor input type before submission.
+ * - `contract`: the on-chain validator rejected the policy; show the contract
+ *   rule and message.
+ * - `preview`: the preview itself could not read, hash or diff; treat the
+ *   preview as failed (never as valid) and retry or investigate the RPC.
+ */
+describe("previewSetPolicy failure-source mapping (#679)", () => {
+  const adminKp = Keypair.random();
+
+  function serverWith(current: PolicyConfig | null, validation: "valid" | "invalid" = "valid") {
+    const policyEntry =
+      current === null ? null : { val: { contractData: { val: policyToScVal(current) } } };
+    const windowEntry = { val: { contractData: { val: xdr.ScVal.scvMap([]) } } };
+    return {
+      getLedgerEntries: async () => ({
+        entries: [policyEntry, windowEntry].filter(
+          (entry): entry is NonNullable<typeof entry> => entry !== null,
+        ),
+      }),
+      getContractData: async (_guard: unknown, key: xdr.ScVal) => {
+        const name = scValToNative(key);
+        if (name === "policy") return policyEntry;
+        if (name === "window") return windowEntry;
+        return null;
+      },
+      getAccount: async () => new Account(adminKp.publicKey(), "1"),
+      simulateTransaction: async () => ({
+        result: {
+          retval:
+            validation === "valid"
+              ? xdr.ScVal.scvVec([xdr.ScVal.scvBool(true)])
+              : xdr.ScVal.scvVec([
+                  xdr.ScVal.scvBool(false),
+                  xdr.ScVal.scvSymbol("AmountSign"),
+                  xdr.ScVal.scvString("per_tx_cap must be non-negative"),
+                ]),
+        },
+        latestLedger: 10,
+      }),
+    } as unknown as rpc.Server;
+  }
+
+  it("produces one controlled failure for each documented source with a stage-naming message", async () => {
+    const cases: Array<{
+      source: "sdk" | "encoding" | "contract" | "preview";
+      rule: string;
+      path: string;
+      message: RegExp;
+      preview: Awaited<ReturnType<typeof previewSetPolicy>>;
+    }> = [];
+
+    cases.push({
+      source: "sdk",
+      rule: "negative_amount",
+      path: "per_tx_cap",
+      message: /^sdk validation failed: .*per_tx_cap/,
+      preview: await previewSetPolicy({
+        server: serverWith(TEST_POLICY),
+        guard: GUARD,
+        policy: { ...TEST_POLICY, per_tx_cap: -1n },
+      }),
+    });
+
+    cases.push({
+      source: "encoding",
+      rule: "integer_out_of_range",
+      path: "window_secs",
+      message: /^encoding validation failed: /,
+      preview: await previewSetPolicy({
+        server: serverWith(TEST_POLICY),
+        guard: GUARD,
+        policy: { ...TEST_POLICY, window_secs: -1n } as unknown as PolicyConfig,
+      }),
+    });
+
+    cases.push({
+      source: "contract",
+      rule: "AmountSign",
+      path: "policy",
+      message: /^contract validation failed: .*per_tx_cap/,
+      preview: await previewSetPolicy({
+        server: serverWith(TEST_POLICY, "invalid"),
+        guard: GUARD,
+        policy: TEST_POLICY,
+        admin: adminKp,
+      }),
+    });
+
+    const failing = serverWith(TEST_POLICY);
+    failing.getLedgerEntries = async () => {
+      throw new Error("rpc offline");
+    };
+    failing.getContractData = async () => {
+      throw new Error("rpc offline");
+    };
+    cases.push({
+      source: "preview",
+      rule: "current_policy_unreadable",
+      path: "policy",
+      message: /^preview current policy read failed: rpc offline/,
+      preview: await previewSetPolicy({ server: failing, guard: GUARD, policy: TEST_POLICY }),
+    });
+
+    for (const { source, rule, path, message, preview } of cases) {
+      assert.equal(preview.valid, false, `${source}: an invalid preview must not be valid`);
+      const failure = preview.failures.find((entry) => entry.source === source);
+      assert.ok(failure, `${source}: expected a failure with source ${source}`);
+      assert.equal(failure.rule, rule, `${source}: rule`);
+      assert.equal(failure.path, path, `${source}: path`);
+      assert.match(failure.message, message, `${source}: message names the failing stage`);
+    }
+  });
+
+  it("maps an unexpected error to the safest source, never to a success", async () => {
+    const server = serverWith(TEST_POLICY);
+    server.getLedgerEntries = async () => {
+      throw "unexpected non-Error failure";
+    };
+    server.getContractData = async () => {
+      throw "unexpected non-Error failure";
+    };
+    const preview = await previewSetPolicy({ server, guard: GUARD, policy: TEST_POLICY });
+
+    assert.equal(preview.valid, false);
+    assert.ok(preview.failures.length > 0);
+    assert.ok(
+      preview.failures.every((failure) => failure.source === "preview"),
+      "an unknown failure must map to the preview source",
+    );
+    assert.ok(
+      preview.failures.some((failure) =>
+        /preview current policy read failed: unexpected non-Error failure/.test(failure.message),
+      ),
+    );
+  });
+});
+
+/**
  * Forgery and brand-scope tests for `isAdminOpOutcome()` (issue #735).
  *
  * Documented scope: the `AdminOpOutcome` unique-symbol brand is a TypeScript
@@ -956,5 +1102,247 @@ describe("isAdminOpOutcome() forgery and brand-scope guarantees (issue #735)", (
         assert.equal(isAdminOpOutcome(input), false);
       });
     }
+  });
+});
+
+/** Same-key rotation guard (issue #676). */
+describe("submitRotateAgentKey same-key guard (issue #676)", () => {
+  const adminKp = Keypair.random();
+
+  it("rejects a target key equal to the known current key before any RPC", async () => {
+    const newAgent = Keypair.random();
+    const server = createMockServer(adminKp.publicKey());
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: server as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: newAgent.publicKey(),
+        pollIntervalMs: 1,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof InvalidInputError);
+        assert.match(error.message, /same_as_current_key/);
+        return true;
+      },
+    );
+    assert.equal(server.getSentTx(), null, "an equal-key rotation must not submit");
+  });
+
+  it("compares keys across input formats (Keypair vs hex)", async () => {
+    const newAgent = Keypair.random();
+    const hex = Buffer.from(newAgent.rawPublicKey()).toString("hex");
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: createMockServer(adminKp.publicKey()) as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: hex,
+        pollIntervalMs: 1,
+      }),
+      InvalidInputError,
+    );
+  });
+
+  it("accepts a different replacement key and still records the public new key", async () => {
+    const newAgent = Keypair.random();
+    const currentAgent = Keypair.random();
+    const outcome = await submitRotateAgentKey({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      newAgent,
+      currentAgent: currentAgent.publicKey(),
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    assert.equal(outcome.admin.newAgent, newAgent.publicKey());
+  });
+
+  it("rejects a malformed current key with InvalidInputError", async () => {
+    const newAgent = Keypair.random();
+    await assert.rejects(
+      submitRotateAgentKey({
+        server: createMockServer(adminKp.publicKey()) as never,
+        guard: GUARD,
+        admin: adminKp,
+        newAgent,
+        currentAgent: "not-a-key",
+        pollIntervalMs: 1,
+      }),
+      InvalidInputError,
+    );
+  });
+});
+
+/** Polling cadence and boundaries for waitForAdminOp (issue #677). */
+describe("waitForAdminOp polling and backoff (issue #677)", () => {
+  const adminKp = Keypair.random();
+
+  async function submittedFreeze(): Promise<AdminOpOutcome> {
+    const outcome = await submitFreeze({
+      server: createMockServer(adminKp.publicKey()) as never,
+      guard: GUARD,
+      admin: adminKp,
+      pollIntervalMs: 1,
+    });
+    assert.equal(outcome.kind, "allowed");
+    return outcome as AdminOpOutcome;
+  }
+
+  function clockWithSleeps(sleeps: number[]) {
+    const clock = new FakeClock();
+    return {
+      clock,
+      wrapped: {
+        now: () => clock.now(),
+        sleep: (ms: number) => {
+          sleeps.push(ms);
+          return clock.sleep(ms);
+        },
+      },
+    };
+  }
+
+  it("confirms on the first poll without sleeping", async () => {
+    const outcome = await submittedFreeze();
+    const sleeps: number[] = [];
+    const { wrapped: tracked } = clockWithSleeps(sleeps);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2001 };
+      },
+    } as unknown as never;
+
+    const result = await waitForAdminOp(outcome, { server, clock: tracked });
+    assert.equal(result.status, "confirmed");
+    assert.equal(result.ledger, 2001);
+    assert.equal(reads, 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  it("polls every 1000ms by default and confirms after several polls", async () => {
+    const outcome = await submittedFreeze();
+    const sleeps: number[] = [];
+    const { clock, wrapped: tracked } = clockWithSleeps(sleeps);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return reads < 3
+          ? { status: rpc.Api.GetTransactionStatus.NOT_FOUND }
+          : { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2003 };
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, { server, clock: tracked });
+    await settle();
+    assert.equal(reads, 1);
+    assert.deepEqual(sleeps, [1000]);
+
+    clock.advance(999);
+    await settle();
+    assert.equal(reads, 1, "no poll before the documented 1000ms default");
+
+    clock.advance(1);
+    await settle();
+    assert.equal(reads, 2);
+    assert.deepEqual(sleeps, [1000, 1000]);
+
+    clock.advance(1000);
+    await settle();
+    const result = await pendingWait;
+    assert.equal(reads, 3);
+    assert.deepEqual(sleeps, [1000, 1000]);
+    assert.equal(result.status, "confirmed");
+    assert.equal(result.ledger, 2003);
+  });
+
+  it("reports failed from a scripted response sequence", async () => {
+    const outcome = await submittedFreeze();
+    const clock = new FakeClock();
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return reads === 1
+          ? { status: rpc.Api.GetTransactionStatus.NOT_FOUND }
+          : { status: rpc.Api.GetTransactionStatus.FAILED, ledger: 2004 };
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, { server, clock, pollIntervalMs: 100 });
+    await settle();
+    clock.advance(100);
+    const result = await pendingWait;
+    assert.equal(result.status, "failed");
+    assert.equal(result.ledger, 2004);
+    assert.equal(reads, 2);
+  });
+
+  it("returns pending at the 30000ms default timeout boundary, never confirmed", async () => {
+    const outcome = await submittedFreeze();
+    const { wrapped, clock } = clockWithSleeps([]);
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+      },
+    } as unknown as never;
+
+    let settled = false;
+    const pendingWait = waitForAdminOp(outcome, { server, clock: wrapped }).then((result) => {
+      settled = true;
+      return result;
+    });
+    await settle();
+
+    for (let i = 0; i < 29; i += 1) {
+      clock.advance(1000);
+      await settle();
+    }
+    assert.equal(reads, 30, "polls at t=0 through t=29000");
+    assert.equal(settled, false, "still waiting one second before the 30000ms default");
+
+    clock.advance(1000);
+    await settle();
+    const result = await pendingWait;
+    assert.equal(result.status, "pending");
+    assert.equal(result.ledger, null);
+    assert.match(result.detail, /not confirmed within 30000ms/);
+    assert.equal(reads, 30, "no poll after the timeout boundary");
+    assert.notEqual(result.status, "confirmed");
+  });
+
+  it("returns undetermined when an RPC error lands mid-poll", async () => {
+    const outcome = await submittedFreeze();
+    const clock = new FakeClock();
+    let reads = 0;
+    const server = {
+      getTransaction: async () => {
+        reads += 1;
+        if (reads === 1) return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+        throw new Error("rpc blip mid-poll");
+      },
+    } as unknown as never;
+
+    const pendingWait = waitForAdminOp(outcome, {
+      server,
+      clock,
+      timeoutMs: 1_000,
+      pollIntervalMs: 100,
+    });
+    await settle();
+    assert.equal(reads, 1);
+    clock.advance(100);
+    const result = await pendingWait;
+    assert.equal(result.status, "undetermined");
+    assert.match(result.detail, /rpc blip mid-poll/);
+    assert.equal(reads, 2);
   });
 });

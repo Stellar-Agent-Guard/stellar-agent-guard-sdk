@@ -401,3 +401,106 @@ describe("Vercel AI SDK ordered call batch (issue #318)", () => {
     );
   });
 });
+
+describe("Vercel AI SDK streaming tool results (issue #661)", () => {
+  const ADMISSIBLE: PreFlightDecision = {
+    allowed: true,
+    kind: "admissible",
+    estimatedResourceFee: 1n,
+    footprintKeys: 2,
+  };
+  const BLOCKED: PreFlightDecision = {
+    allowed: false,
+    kind: "blocked",
+    reason: "per_tx_cap_exceeded",
+    explanation: "per-transaction cap exceeded",
+    detail: "stub",
+    diagnosticEvents: [],
+  };
+
+  it("never starts the stream when the call is blocked", async () => {
+    let executeCalls = 0;
+    let chunksProduced = 0;
+    const guard = createVercelAIGuard({
+      interceptor: stubInterceptor([BLOCKED]),
+      toContractCall: () => CALL,
+    });
+    const tool = guard("stream_payment", {
+      execute: () => {
+        executeCalls += 1;
+        return (async function* () {
+          chunksProduced += 1;
+          yield { chunk: 1 };
+        })();
+      },
+    });
+
+    const run = async () => (tool as VercelAIToolLike).execute!(null as never, undefined);
+    await assert.rejects(run, GuardBlockedError);
+    assert.equal(executeCalls, 0, "a blocked call entered execute");
+    assert.equal(chunksProduced, 0, "a blocked call started the stream");
+  });
+
+  it("passes an admissible stream through lazily without buffering it", async () => {
+    let produced = 0;
+    const guard = createVercelAIGuard({
+      interceptor: stubInterceptor([ADMISSIBLE]),
+      toContractCall: () => CALL,
+    });
+    const tool = guard("stream_payment", {
+      execute: () =>
+        (async function* () {
+          for (let i = 0; i < 3; i += 1) {
+            produced += 1;
+            yield i;
+          }
+        })(),
+    });
+
+    const stream = (await (tool as VercelAIToolLike).execute!(
+      null as never,
+      undefined,
+    )) as AsyncIterable<number>;
+    assert.equal(produced, 0, "the guard buffered the stream before the first read");
+    const iterator = stream[Symbol.asyncIterator]();
+    assert.deepEqual(await iterator.next(), { value: 0, done: false });
+    assert.equal(produced, 1, "the guard read ahead of the consumer");
+    assert.deepEqual(await iterator.next(), { value: 1, done: false });
+    assert.deepEqual(await iterator.next(), { value: 2, done: false });
+    assert.deepEqual(await iterator.next(), { value: undefined, done: true });
+  });
+
+  it("propagates an abort error raised after the first chunk", async () => {
+    const controller = new AbortController();
+    const abortError = new Error("stream aborted");
+    abortError.name = "AbortError";
+    const guard = createVercelAIGuard({
+      interceptor: stubInterceptor([ADMISSIBLE]),
+      toContractCall: () => CALL,
+    });
+    const tool = guard("stream_payment", {
+      execute: (_input: never, options: unknown) =>
+        (async function* () {
+          yield "chunk-1";
+          await new Promise<void>((resolve) => {
+            const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+            if (signal?.aborted) resolve();
+            else signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          throw abortError;
+        })(),
+    });
+
+    const stream = (await tool.execute!(null as never, {
+      signal: controller.signal,
+    })) as AsyncIterable<string>;
+    const iterator = stream[Symbol.asyncIterator]();
+    assert.deepEqual(await iterator.next(), { value: "chunk-1", done: false });
+    controller.abort();
+    await assert.rejects(
+      () => iterator.next(),
+      (error: unknown) => error === abortError,
+      "the stream error after abort must reach the consumer unchanged",
+    );
+  });
+});

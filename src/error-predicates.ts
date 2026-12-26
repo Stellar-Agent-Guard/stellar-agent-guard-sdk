@@ -12,16 +12,19 @@ import {
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   RateLimitedError,
   SignerTimeoutError,
   SigningError,
   SimulationError,
+  registerRetryablePredicate,
 } from "./errors.ts";
 import {
   HeartbeatBlockedError,
   HeartbeatDryRunError,
   HeartbeatIntervalError,
+  HeartbeatStateStoreError,
 } from "./heartbeat.ts";
 import { InvokeRetryError, RpcTimeoutError } from "./invoke.ts";
 import { GuardBlockedError } from "./reasons.ts";
@@ -43,12 +46,14 @@ export const ERROR_CLASSIFIERS = {
   HeartbeatBlockedError: (error: unknown): boolean => error instanceof HeartbeatBlockedError,
   HeartbeatDryRunError: (error: unknown): boolean => error instanceof HeartbeatDryRunError,
   HeartbeatIntervalError: (error: unknown): boolean => error instanceof HeartbeatIntervalError,
+  HeartbeatStateStoreError: (error: unknown): boolean => error instanceof HeartbeatStateStoreError,
   InvokeRetryError: (error: unknown): boolean => error instanceof InvokeRetryError,
   InvalidFeeCeilingError: (error: unknown): boolean => error instanceof InvalidFeeCeilingError,
   InvalidInputError: (error: unknown): boolean => error instanceof InvalidInputError,
   PolicyDecodeError: (error: unknown): boolean => error instanceof PolicyDecodeError,
   PolicyEncodeError: (error: unknown): boolean => error instanceof PolicyEncodeError,
   PolicyFileReadError: (error: unknown): boolean => error instanceof PolicyFileReadError,
+  PolicyFileTooLargeError: (error: unknown): boolean => error instanceof PolicyFileTooLargeError,
   PolicyValidationError: (error: unknown): boolean => error instanceof PolicyValidationError,
   RateLimitedError: (error: unknown): boolean => error instanceof RateLimitedError,
   RpcTimeoutError: (error: unknown): boolean => error instanceof RpcTimeoutError,
@@ -77,6 +82,7 @@ export function classifyKnownError(error: unknown): KnownErrorClass | undefined 
   if (error instanceof GuardBlockedError) return "GuardBlockedError";
   if (error instanceof HeartbeatBlockedError) return "HeartbeatBlockedError";
   if (error instanceof HeartbeatDryRunError) return "HeartbeatDryRunError";
+  if (error instanceof HeartbeatStateStoreError) return "HeartbeatStateStoreError";
   if (error instanceof InvokeRetryError) return "InvokeRetryError";
   if (error instanceof RpcTimeoutError) return "RpcTimeoutError";
   if (error instanceof BroadcastError) return "BroadcastError";
@@ -87,6 +93,7 @@ export function classifyKnownError(error: unknown): KnownErrorClass | undefined 
   if (error instanceof FeeCapExceededError) return "FeeCapExceededError";
   if (error instanceof ContractResponseError) return "ContractResponseError";
   if (error instanceof PolicyDecodeError) return "PolicyDecodeError";
+  if (error instanceof PolicyFileTooLargeError) return "PolicyFileTooLargeError";
   if (error instanceof PolicyFileReadError) return "PolicyFileReadError";
   if (error instanceof PolicyValidationError) return "PolicyValidationError";
   if (error instanceof AdapterMappingError) return "AdapterMappingError";
@@ -107,11 +114,13 @@ export function errorDisposition(name: KnownErrorClass): ErrorDisposition {
     case "GuardError":
     case "HeartbeatDryRunError":
     case "HeartbeatIntervalError":
+    case "HeartbeatStateStoreError":
     case "InvalidFeeCeilingError":
     case "InvalidInputError":
     case "PolicyDecodeError":
     case "PolicyEncodeError":
     case "PolicyFileReadError":
+    case "PolicyFileTooLargeError":
     case "PolicyValidationError":
     case "SignerTimeoutError":
     case "SigningError":
@@ -188,6 +197,9 @@ export function isRetryable(error: unknown): boolean {
     return false;
   }
 }
+
+// Serialized errors derive `retryable` from this same classifier.
+registerRetryablePredicate(isRetryable);
 
 function isTransportFailure(error: unknown): boolean {
   return (

@@ -17,6 +17,14 @@ User-facing changes need an **Unreleased** row in [`CHANGELOG.md`](CHANGELOG.md)
 added in the same PR as the change; changes no user can observe (CI, tests, internal
 docs) need none.
 
+## Pull request checklist
+
+The canonical PR checklist lives in
+[`.github/pull_request_template.md`](.github/pull_request_template.md) and is
+filled out on every pull request without duplicating items here. It covers
+one-file-per-commit hygiene, public-API docs/changelog updates, live-suite
+evidence when the enforcement path changes, and the local gates below.
+
 ## One commit per logical unit, **per file** — the hard rule
 
 Every commit **and every push** must touch **exactly one file**. Not "on average" —
@@ -56,6 +64,24 @@ git show --stat HEAD
 **Reviewer line.** Review every PR against [`docs/design-principles.md`](docs/design-principles.md) — the fail-closed, no-secrets, single-dependency, additive-0.x, browser-safe-core, and logger-silence commitments. A change that departs from a principle does not pass review on its own; it needs a maintainer decision recorded in the PR and labelled `tier:maintainer-decision`, per the label taxonomy below.
 
 Do not modify the ruleset to work around a required check that is legitimately blocked.
+
+### Code owners
+
+[`.github/CODEOWNERS`](.github/CODEOWNERS) lists who is asked to review the enforcement
+modules (`src/preflight.ts`, `src/invoke.ts`, `src/tx.ts`, `src/policy.ts`), the
+workflows and the security docs. GitHub requests that review automatically when a pull
+request touches a listed path.
+
+**It is a request, not a guarantee.** A code owner being listed does not mean they
+looked, and a merged change to an owned file is not evidence that an owner approved it:
+the ruleset does not require code-owner approval, and the solo-maintainer bypass above
+applies. The enforced controls are still the `ci` check and the enforcement-path
+evidence gate.
+
+When you add an enforcement module or a security page, add its path to the file. List
+paths one by one and keep it free of a `*` rule, which would assign every file in the
+repository to one person. GitHub reads the file from the pull request's **base** branch,
+so an edit takes effect only once it is merged.
 
 CI reports **one required check**, plus a scheduled workflow that is deliberately not
 part of it:
@@ -149,6 +175,7 @@ Refer to [`docs/design-principles.md`](docs/design-principles.md) for overarchin
 | `src/transfer.ts` | Asset transfer parameter extraction and validation | Must not perform unauthorized token transfers | Depends on Stellar SDK | `tests/unit/transfer.test.ts` |
 | `src/transport.ts` | Soroban RPC transport wrapper and communication | Must not store private keys or secrets (Principle #2) | Depends on Stellar SDK | `tests/unit/transport.test.ts` |
 | `src/tx.ts` | Transaction building, signing, and broadcast (`src/tx.ts`) | Must not custodies private keys or store seed material (Principle #2) | Depends on Stellar SDK, `src/preflight.ts` | `tests/unit/tx.test.ts` |
+| `src/user-message.ts` | End-user-safe error messages (`toUserMessage`) mapped from error classes and reason codes | Must not throw or leak addresses, hashes or internals | Depends on `src/errors.ts`, `src/reasons.ts` | `tests/unit/errors.test.ts` |
 | `src/wasm.ts` | Contract WASM hash verification utilities | Must not download arbitrary code from unverified sources | Pure cryptographic check | `tests/unit/wasm.test.ts` |
 
 ## Branch lifecycle
@@ -205,6 +232,24 @@ scheme has to be renamed later.
 Anything still open when a phase closes gets an issue, not just a note in a pull request or a
 chat log.
 
+## Adding a new reason code
+
+**Contract-first rule:** the contracts repository (`stellar-agent-guard-contracts`, `src/types.rs` `Error`/`BlockReason` and `docs/reason-glossary.md`) **must ship the reason code first**. Until the contract ships it and the vendored fixtures are refreshed, the SDK treats any unrecognized reason symbol as `"unknown"` (fail-closed) rather than trusting an unpinned string.
+
+Follow these steps in order:
+
+1. **Refresh the vendored contract fixtures** — in `scripts/vendor-fixtures.ts`, bump the pinned `repoCommit` to the contract commit that added the code, then run `npm run vendor:refresh` to update `tests/fixtures/vendor/auth-checked-vocabulary.json` and `tests/fixtures/vendor/reasons.fixture.json` together with their provenance digests.
+2. **Register the code and guidance in `src/reasons.ts`** — add the numeric code to `GUARD_REASON_CODES` (and to `ACCOUNT_STATE_REASONS` if it is an account-state refusal rather than a policy refusal), then add its `title`, `body`, and `remediation` entry to `reasonMessagesEn` (which `explainReason()` and `reasonMessages` derive from).
+3. **Document the code in `docs/reason-codes.md`** — add a row to the reason-codes table (`Code`, `Name`, `Meaning`, `Example trigger`, `Safe next action`, `Class`, and `References` linking to `explainReason()` and the exact `#L<line>` in `tests/fixtures/vendor/reasons.fixture.json`).
+4. **Update `docs/glossary.md`** — add a glossary entry if the reason introduces a new domain concept.
+5. **Run the reason-code and docs-coverage tests**:
+   - `node --import tsx --test tests/unit/reasons.test.ts` — asserts `GUARD_REASON_CODES` matches `auth-checked-vocabulary.json` and `reasonMessagesEn` matches `reasons.fixture.json` in both directions.
+   - `node --import tsx --test tests/unit/reason-code-docs.test.ts` — the docs-coverage test that enforces `docs/reason-codes.md` against `GUARD_REASON_CODES`, `explainReason()`, `reasonMessagesEn`, and `ACCOUNT_STATE_REASONS`.
+   - `node --import tsx --test tests/unit/events.test.ts` — asserts differential `ScVal` decoding against the contract vocabulary fixture.
+   - `node scripts/check-doc-links.ts` — verifies relative links and `reasons.fixture.json#L...` line anchors.
+
+Example PRs: [PR #387](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/pull/387) (syncing `src/reasons.ts` and `explainReason()` with the vendored contract glossary) and [PR #515](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/pull/515) (adding the `docs/reason-codes.md` table and `tests/unit/reason-code-docs.test.ts` coverage gate).
+
 ## Releasing
 
 Version bumps, tags, npm publish, and the 0.x breaking-change policy are
@@ -226,6 +271,50 @@ node scripts/check-doc-links.ts   # docs PRs: relative links + anchors (the `lin
 npm run check:docs   # compiles every fenced ts/typescript block in docs/ + root Markdown
 ```
 
+### Script reference
+
+Every contributor-facing `package.json` script is listed below with its purpose and whether CI runs it. Internal or one-off scripts (`prepublishOnly`, `policy-schema:bootstrap`, `vectors:auth-digest`) are tracked in the allowlist inside `tests/unit/doc-script-coverage.test.ts`.
+
+| Script | Purpose | CI |
+| --- | --- | --- |
+| `build` | Compile TypeScript sources into `dist/` (`tsconfig.build.json`). | `ci` (Linux & Windows), `publish`, `release-dry-run` |
+| `typecheck` | Type-check all TypeScript files without emitting build artifacts. | `ci` (Linux & Windows), `publish` |
+| `check:strict-ratchet` | Verify `strict`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` stay `true`. | `ci` (Linux) |
+| `check:docs` | Compile every fenced `ts`/`typescript` block in docs and root Markdown in isolation. | `ci` (Linux) |
+| `lint` | Run ESLint across the repository. | `ci` (Linux & Windows), `publish` |
+| `format` | Format repository files in place with Prettier. | No (local fix) |
+| `format:check` | Check formatting against Prettier rules without modifying files. | `ci` (Linux) |
+| `test` | Run the offline unit test suite. | `ci` (Linux & Windows), `publish` |
+| `test:unit` | Alias for `test`; run the offline unit test suite. | No (covered via `npm test`) |
+| `test:watch` | Run unit tests in Node watch mode for local development. | No (local only) |
+| `test:integration` | Run the live Stellar testnet integration suite (ephemeral or `.env.phase2`). | `live-suite` (scheduled/manual; never on PRs) |
+| `test:all` | Run both unit and integration suites in a single invocation. | No (requires testnet credentials) |
+| `test:coverage` | Run all tests with Node's `--experimental-test-coverage`. | No (requires testnet credentials) |
+| `test:coverage:floor` | Enforce per-file `c8` coverage thresholds on `src/preflight.ts`, `src/policy.ts`, and `src/invoke.ts`. | `ci` (Linux) |
+| `test:mutation` | Run the deterministic 60-mutant sample against verdict-critical modules. | `mutation` (scheduled/manual; informational) |
+| `test:mutation:list` | List candidate mutation sites without executing tests. | No (local only) |
+| `test:exports` | Pack the tarball and verify every declared `exports` entry resolves. | `ci` (Linux) |
+| `test:pack` | Assert the npm tarball ships only `dist/` and package metadata. | `ci` (Linux & Windows), `release-dry-run` |
+| `test:packed-install` | Install the packed tarball in an isolated directory and verify consumer imports. | `ci` (Linux & Windows) |
+| `test:types` | Run `expect-type` type-level regression tests against public exports. | `ci` (Linux) |
+| `test:types:packed` | Verify emitted `.d.ts` files in the packed tarball under consumer TypeScript settings. | `ci` (Linux) |
+| `test:browser` | Bundle the built root entry for `platform: "browser"` and fail on `node:*` imports. | `ci` (Linux) |
+| `check:bundle-size` | Check built root and `./fs` bundle sizes against `scripts/bundle-size.budget.json`. | `ci` (Linux) |
+| `check:attw` | Run `@arethetypeswrong/cli` to validate ESM and type resolution. | `ci` (Linux) |
+| `check:doc-links` | Check relative Markdown links and heading anchors across root docs and `docs/`. | `links` workflow (docs PRs/weekly) & `npm test` |
+| `test:smoke` | Run post-build ESM smoke test importing `./dist/index.js`. | `ci` (Linux) |
+| `bench` | Run the decode-path microbenchmark. | No (local only) |
+| `bench:compare` | Compare current benchmark timings against the committed baseline. | `ci` (Linux) & `bench` job (informational) |
+| `bench:rebaseline` | Update the committed benchmark baseline file. | No (local only) |
+| `bench:preflight` | Benchmark pre-flight encoding overhead. | No (local only) |
+| `inspect` | Inspect a deployed Phase 2 guard and token instance on testnet. | No (local only) |
+| `deploy:phase2` | Provision a fresh Phase 2 guard and SAC token instance on testnet and write `.env.phase2`. | No (local only) |
+| `sync:fixtures` | Sync `tests/fixtures/contract-fixtures.json` with the contracts event vocabulary. | No (local only) |
+| `vendor:refresh` | Refresh hash-pinned vendored artifacts in `tests/fixtures/vendor/`. | No (local only) |
+| `vendor:drift` | Check vendored fixtures for drift against upstream pinned commits. | `fixture-drift` workflow (via `check-fixture-drift.ts`) |
+| `capture:rpc-fixtures` | Capture real Soroban RPC payloads into `tests/fixtures/rpc/`. | No (local only) |
+| `check:secrets` | Scan the repository for accidentally committed secrets or key patterns. | No (local only) |
+
 ### Documentation code blocks
 
 `npm run check:docs` compiles each fenced `ts` / `typescript` block in `docs/**`
@@ -244,6 +333,11 @@ Blocks that are intentionally fragments of a larger example opt out **visibly**:
 
 Prefer making the block compile; mark only what genuinely cannot stand alone,
 and give the marker a reason.
+
+In addition, `tests/unit/quickstart-snippet.test.ts` checks every `ts` / `typescript`
+/ `js` / `javascript` code block in `README.md` against the current non-deprecated
+public export surface (`src/index.ts` and `src/fs.ts`), failing with `README.md:<line>`
+if a snippet teaches an unknown or deprecated SDK export name.
 
 ## TypeScript strictness ratchet
 
@@ -268,6 +362,7 @@ Contributors use diverse operating systems and editors. To prevent cross-platfor
 
 - `.editorconfig` establishes baseline editor formatting: 2-space indentation, UTF-8 character encoding, LF line endings, and trimmed trailing whitespace. Note the hierarchy: the project formatter/linter is authoritative; `.editorconfig` assists editors only.
 - `.gitattributes` normalizes text line endings to LF on checkout and commit (`* text=auto eol=lf`), preventing Windows CRLF churn.
+- `.vscode/extensions.json` and `.vscode/settings.json` provide optional VS Code recommendations (Prettier, ESLint, EditorConfig, format-on-save using `.prettierrc.json`, and the workspace TypeScript SDK). They are a convenience only, not a requirement, and do not override CI behaviour.
 
 ## Test tiers and fixtures
 
@@ -279,7 +374,7 @@ This is the one canonical table; the README links here rather than repeating it.
 | --- | --- | --- | --- | --- |
 | Unit | `npm test` | no | no | **Every PR.** Run by the required `ci` check. |
 | Type-level | `npm run test:types` | no | no | Every PR that changes an exported type or options interface. |
-| Coverage floor | `npm run test:coverage:floor` | no | no | Every PR touching `src/preflight.ts`, `src/policy.ts` or `src/invoke.ts` (the `ci` coverage gate). |
+| Coverage floor | `npm run test:coverage:floor` | no | no | Every PR touching `src/preflight.ts`, `src/policy.ts`, `src/invoke.ts`, or `src/telemetry.ts` (the `ci` coverage gate). |
 | Packaging | `npm run build && npm run test:exports && npm run test:pack && npm run test:packed-install` | no | no | A PR that adds or moves an export, or changes `package.json` / the build. |
 | Live (integration) | `npm run test:integration` | **yes** (Stellar testnet) | `.env.phase2` (template `.env.phase2.example`), or an ephemeral instance the runner provisions when `GUARD_FIXTURE` is unset | **Only** a PR that touches the enforcement path (below). Also run weekly by `live-suite`; never on a PR. |
 | Mutation spike | `npm run test:mutation` | no | no | Never for a PR; scheduled/manual informational report only. See [mutation testing](docs/mutation-testing.md). |
@@ -387,7 +482,7 @@ Both tiers run through one runner configuration, `tests/test.config.ts`, read by
 | `npm run test:integration` | `integration` (`tests/integration`) | Live; concurrency pinned to `1`. Supports two execution modes: (1) **Default ephemeral mode**: automatically deploys an isolated on-chain instance per run, eliminating sequence collisions and rolling window pollution from concurrent suites; (2) **Shared-instance mode**: opt in via `GUARD_FIXTURE=tests/fixtures/phase2-instance.json` (or `GUARD_FIXTURE=shared`) to run against `.env.phase2`, emitting an explicit warning about concurrent run hazards. Serialized in CI via `concurrency: live-suite`. |
 | `npm run test:all` | every project, one run | Both suites in a single invocation. |
 | `npm run test:coverage` | every project, one run, coverage | Node's `--experimental-test-coverage`; needs `.env.phase2`, because the integration project is included. |
-| `npm run test:coverage:floor` | `unit` (`tests/unit`) | Offline, no secret: `c8` with a **per-file** floor on the verdict-critical path (`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts`), thresholds in [`.c8rc.json`](.c8rc.json). This is the coverage gate `ci` runs. |
+| `npm run test:coverage:floor` | `unit` (`tests/unit`) | Offline, no secret: `c8` with a **per-file** floor on the verdict-critical path (`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts`) and `src/telemetry.ts`, thresholds in [`.c8rc.json`](.c8rc.json). This is the coverage gate `ci` runs. |
 
 Both projects share the `tsx` transform, so the same `src/` modules load
 identically in either tier. A project's invariants — its directory has matching
@@ -476,10 +571,10 @@ Two coverage commands, two tools, and the difference matters:
   gate `ci` runs.
 
 The floor applies **per file** to the three verdict-critical modules —
-`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts` — and starts at the
-measured baseline for those files (line 90 / branch 71 / function 92, measured
-2026-09-29), so it is honest rather than aspirational: it fails only on a real
-regression.
+`src/preflight.ts`, `src/policy.ts`, `src/invoke.ts` — and `src/telemetry.ts`,
+and starts just below the measured baseline for those files (line 94 / branch 85 /
+function 94, measured 2026-12-23), so it is honest rather than aspirational: it
+fails only on a real regression.
 
 **Ratchet rule:** raise the floor only in a deliberate PR that raises the tests
 first — measure the new number (`npm run test:coverage:floor`), then bump the
