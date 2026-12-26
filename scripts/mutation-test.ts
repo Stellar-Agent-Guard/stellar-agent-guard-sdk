@@ -59,10 +59,7 @@ const TEST_FILES: Record<string, string[]> = {
     "tests/unit/default-policy.test.ts",
   ],
   "src/invoke.ts": ["tests/unit/invoke.test.ts", "tests/unit/invoke-dry-run.test.ts"],
-  "src/events.ts": [
-    "tests/unit/events.test.ts",
-    "tests/unit/telemetry.test.ts",
-  ],
+  "src/events.ts": ["tests/unit/events.test.ts", "tests/unit/telemetry.test.ts"],
 };
 const SLOW_PREFLIGHT_TESTS =
   "mid-flight abort returns an undetermined verdict promptly|timeoutMs fires a typed RpcTimeoutError";

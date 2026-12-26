@@ -10,7 +10,7 @@ names the fixture that proves it and the CI step that runs that fixture.
 
 | Status | Target | Gate |
 | --- | --- | --- |
-| Supported | Node.js `>=24` (the `engines.node` floor), ESM `import` of the root entry | `npm run test:smoke`, `npm run test:exports`, `npm run exports:print` |
+| Supported | Node.js `>=24` (the `engines.node` floor), ESM `import` of the root entry | `npm run test:smoke`, `npm run test:exports` |
 | Supported | Node.js `>=24`, `await import("stellar-agent-guard-sdk")` from a CommonJS file | `npm run test:exports` |
 | Supported | Browser bundlers that honour the package `exports` map for an ESM-only root entry (esbuild is the executed bundler; any other ESM bundler is a shape claim, not an executed one) | `npm run test:browser`, `npm run check:bundle-size` |
 | Supported | Packed-tarball consumer: install the published file set and import/typecheck only the public surface | `npm run test:packed-install`, `npm run test:types:packed`, `npm run test:pack` |
@@ -23,6 +23,8 @@ names the fixture that proves it and the CI step that runs that fixture.
 <!-- runtime-matrix:end -->
 
 ## What each row means
+
+To see what the export map resolves to locally, run `npm run build && npm run exports:print`. It prints each subpath, its targets and whether each target exists, and exits non-zero if any are missing. It is a local aid; the CI-executed gate for the export map is `npm run test:exports`.
 
 **Node 24+, ESM only.** `package.json` declares `"type": "module"`,
 `"engines": { "node": ">=24" }`, and a single root export with `types` and

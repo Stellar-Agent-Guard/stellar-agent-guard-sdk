@@ -112,9 +112,7 @@ async function main(): Promise<void> {
   }
   const name =
     argv.find(
-      (arg) =>
-        !arg.startsWith("--") &&
-        (timesIndex === -1 || argv[timesIndex - 1] !== "--times"),
+      (arg) => !arg.startsWith("--") && (timesIndex === -1 || argv[timesIndex - 1] !== "--times"),
     ) ?? DEFAULT_PROJECT;
 
   if (repeatFlag || timesIndex !== -1) {
@@ -122,12 +120,21 @@ async function main(): Promise<void> {
       const seed = Math.floor(Math.random() * 1_000_000_000);
       console.log(`[repeat] iteration ${i}/${times} (seed: ${seed})`);
       const childArgs = [
-        ...argv.filter((arg) => arg !== "--repeat" && arg !== "--times" && (timesIndex === -1 || argv[timesIndex + 1] !== arg)),
+        ...argv.filter(
+          (arg) =>
+            arg !== "--repeat" &&
+            arg !== "--times" &&
+            (timesIndex === -1 || argv[timesIndex + 1] !== arg),
+        ),
       ];
-      const res = spawnSync(process.execPath, ["--import", "tsx", "scripts/run-tests.ts", ...childArgs], {
-        stdio: "inherit",
-        env: { ...process.env, TEST_SEED: String(seed) },
-      });
+      const res = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "scripts/run-tests.ts", ...childArgs],
+        {
+          stdio: "inherit",
+          env: { ...process.env, TEST_SEED: String(seed) },
+        },
+      );
       if (res.status !== 0) {
         console.error(`[repeat] failure on iteration ${i} (seed: ${seed}), exiting`);
         process.exit(res.status ?? 1);

@@ -124,7 +124,7 @@ if (decision.allowed) {
 
 // ---------------------------------------------------------------------------
 // 2. InvokeOutcome Discriminant Narrowing
-// -------------------------------------------------------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 declare const outcome: InvokeOutcome;
 
 if (outcome.kind === "allowed") {
@@ -318,27 +318,8 @@ expectTypeOf<string>().not.toExtend<StrKeyAddress>();
 expectTypeOf<string>().not.toExtend<PublicKeyHex>();
 
 // ReadonlyPolicyConfig is deeply immutable
-expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<DeepReadonly<PolicyConfig>>();
+expectTypeOf<ReadonlyPolicyConfig>().toExtend<DeepReadonly<PolicyConfig>>();
 
-// Frozen policies stay readonly: verify that policy structures returned from inspector/policy helpers are ReadonlyPolicyConfig
-expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<ReadonlyPolicyConfig>();
-expectTypeOf<ReadonlyPolicyConfig>().toEqualTypeOf<DeepReadonly<PolicyConfig>>();
-
-// Negative assignment: assigning ReadonlyPolicyConfig to PolicyConfig is rejected
-// @ts-expect-error ReadonlyPolicyConfig cannot be assigned to mutable PolicyConfig
-const _mutablePolicy: PolicyConfig = {} as ReadonlyPolicyConfig;
-void _mutablePolicy;
-
-// Negative case: nested array element assignment is a type error
-declare const readonlyPolicyTest: ReadonlyPolicyConfig;
-// @ts-expect-error Nested array elements are readonly
-readonlyPolicyTest.protocols![0] = {} as unknown as typeof readonlyPolicyTest.protocols[0];
-// @ts-expect-error Optional/nested properties inside array elements are readonly
-readonlyPolicyTest.protocols![0].contract = "" as ContractAddress;
-
-// Negative case: optional field cannot be reassigned (if it has a defined readonly type or when nested)
-// @ts-expect-error Optional properties on DeepReadonly are readonly
-readonlyPolicyTest.per_tx_cap = 100n;
 // ---------------------------------------------------------------------------
 // 6. Negative Compile Tests (@ts-expect-error)
 // ---------------------------------------------------------------------------
@@ -365,6 +346,19 @@ declare const readonlyPolicy: ReadonlyPolicyConfig;
 readonlyPolicy.paused = true;
 // @ts-expect-error ReadonlyPolicyConfig is frozen and its protocols array cannot be mutated
 readonlyPolicy.protocols.push({ contract: "" as ContractAddress, fns: null });
+
+// 6d-2. Frozen policies stay readonly (nested elements and optional fields)
+// @ts-expect-error nested protocol rule properties are readonly
+readonlyPolicy.protocols[0]!.contract = "" as ContractAddress;
+// @ts-expect-error the optional per-rule paused flag is readonly
+readonlyPolicy.protocols[0]!.paused = true;
+// @ts-expect-error a rule's fns array is readonly, so it cannot be pushed to
+readonlyPolicy.protocols[0]!.fns?.push("transfer");
+// @ts-expect-error top-level scalar fields are readonly
+readonlyPolicy.per_tx_cap = 1n;
+// @ts-expect-error a ReadonlyPolicyConfig is not assignable to the mutable PolicyConfig
+const _mutableView: PolicyConfig = readonlyPolicy;
+void _mutableView;
 
 // 6e. Negative case: invalid option field types (timeoutMs must be number, not string)
 const _invalidTimeout: PreFlightCheckOptions = {

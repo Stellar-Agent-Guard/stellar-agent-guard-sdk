@@ -1,5 +1,5 @@
 {
-  "_note": "Informational sampled-mutation baseline for src/preflight.ts, src/policy.ts, src/invoke.ts and src/events.ts. Not a merge gate. Re-measure when the targets, mutators, sample seed/size, selected tests or Node major version changes. telemetryMutants lists the documented gap and dedupe targets; knownGaps records survivors rather than hiding them.",
+  "_note": "Informational sampled-mutation baseline for src/preflight.ts, src/policy.ts and src/invoke.ts (the headline score), plus a separate src/events.ts telemetry-decoder entry. Not a merge gate. Re-measure when the targets, mutators, sample seed/size, selected tests or Node major version changes.",
   "scoreKind": "deterministic sample",
   "seed": 489,
   "limit": 60,
@@ -8,72 +8,17 @@
   "score": 0.6333,
   "measuredAt": "2026-11-20",
   "break": null,
-  "telemetryMutants": [
-    {
-      "id": "events.gap.strict-boundary",
-      "family": "conditional-boundary",
-      "rationale": "Replace > with >= in the sequence-gap check; a gap at the expected next cursor must not be reported as healthy."
-    },
-    {
-      "id": "events.gap.cursor-advance",
-      "family": "conditional-boundary",
-      "rationale": "Change the cursor advance from +1 to +2; ordering and gap diagnostics must catch skipped sequence numbers."
-    },
-    {
-      "id": "events.gap.first-page",
-      "family": "boolean-literal",
-      "rationale": "Flip the first-page/no-cursor branch; initial subscription must not emit a gap error."
-    },
-    {
-      "id": "events.gap.reconnect-reset",
-      "family": "negation",
-      "rationale": "Drop the negation that suppresses a gap during reconnect; tests must pin the cursor-reset contract."
-    },
-    {
-      "id": "events.dedupe.seen-check",
-      "family": "negation",
-      "rationale": "Invert the seen membership check; duplicate delivery must be dropped before dispatch."
-    },
-    {
-      "id": "events.dedupe.key-shape",
-      "family": "conditional-boundary",
-      "rationale": "Use an inclusive boundary in the dedupe window; events exactly at the window edge must be handled consistently."
-    },
-    {
-      "id": "events.dedupe.prune-order",
-      "family": "negation",
-      "rationale": "Remove the prune guard; bounded dedupe memory and recency ordering must fail visibly."
-    },
-    {
-      "id": "events.ring.overwrite",
-      "family": "conditional-boundary",
-      "rationale": "Change ring-buffer wrap >= to >; exact-capacity writes must not lose the newest event."
-    },
-    {
-      "id": "events.ring.empty",
-      "family": "boolean-literal",
-      "rationale": "Flip the empty-buffer condition; an empty snapshot must remain empty, not read a stale slot."
-    },
-    {
-      "id": "events.listener.connected",
-      "family": "boolean-literal",
-      "rationale": "Flip listener connected/disconnected state; subscriptions must not leak or drop after teardown."
-    },
-    {
-      "id": "events.jsonl.malformed",
-      "family": "conditional-boundary",
-      "rationale": "Change malformed-line skip boundary; JSONL tailing must drop only invalid records."
-    },
-    {
-      "id": "events.lag.count",
-      "family": "negation",
-      "rationale": "Remove lag/dropped-event counter increment negation; telemetry observability must fail when drops are miscounted."
-    }
-  ],
-  "knownGaps": [
-    "events.gap.reconnect-race: a gap arriving concurrently with reconnect survives because listener tests use synchronous mocks.",
-    "events.dedupe.window-eviction-time: clock-bound eviction at the exact window edge is not asserted; tests step past the boundary.",
-    "events.listener.teardown-order: teardown idempotence survives because tests stop twice without a pending iteration.",
-    "events.jsonl.partial-line: a partial final JSONL line split across read chunks is not asserted."
-  ]
+  "eventsTarget": {
+    "command": "npm run test:mutation -- --file=events --limit=11",
+    "seed": 489,
+    "sampled": 11,
+    "killed": 9,
+    "survived": 2,
+    "score": 0.8182,
+    "measuredAt": "2026-12-26",
+    "survivors": [
+      "src/events.ts:106 conditional-boundary `>` -> `>=` (rawReason.length > 0 after a truthiness check; likely an equivalent mutant)",
+      "src/events.ts:226 boolean-literal `false` -> `true` (the `ok` flag of the topics-stage decode failure is not asserted)"
+    ]
+  }
 }
