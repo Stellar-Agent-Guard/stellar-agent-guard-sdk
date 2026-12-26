@@ -12,18 +12,20 @@
  *   the target file or directory must exist. A `#fragment` on a Markdown target
  *   must match a heading (GitHub's slug rules) or an explicit `<a id|name>`.
  * - **Same-file anchors** (`[x](#section)`): same heading/anchor rule.
- * - **External URLs** (`http://`, `https://`), only with `--external`: a HEAD
- *   request (falling back to GET) must answer with a status below 400.
+ * - **External URLs** (`http://`, `https://`) in this root-Markdown + `docs/`
+ *   subset, only with `--external`: a HEAD request (falling back to GET) must
+ *   answer with a status below 400.
+ * - **Organization repository URLs** in the same subset must use the configured
+ *   GitHub owner. This policy runs on every invocation, including the PR gate.
  *
  * Links inside fenced code blocks, inline code spans and HTML comments
  * (`<!-- ... -->`, i.e. deliberately disabled Markdown) are ignored. Excludes
  * live in `scripts/doc-links.config.json`, each with its reason.
  *
- * Exit status: `1` when any relative link or anchor is broken. External
- * failures are reported (stdout, `::warning` annotations, and the job summary
- * when `GITHUB_STEP_SUMMARY` is set) but do not fail the run unless
- * `--strict-external` is passed — see the policy note in
- * `.github/workflows/links.yml`.
+ * Exit status: `1` when a relative link, anchor or organization-owner policy
+ * fails. External failures are reported (stdout, `::warning` annotations, and
+ * the job summary when `GITHUB_STEP_SUMMARY` is set) but do not fail the run
+ * unless `--strict-external` is passed — see `.github/workflows/links.yml`.
  */
 import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -41,6 +43,8 @@ export interface LinkFailure extends DocLink {
 
 interface Config {
   ignore: Array<{ pattern: string; reason: string }>;
+  organizationOwner: string;
+  organizationRepositories: string[];
 }
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -143,6 +147,28 @@ export function isExternal(target: string): boolean {
   return /^https?:\/\//i.test(target);
 }
 
+/** Ensure configured GitHub repositories use their current organization owner. */
+export function checkOrganizationRepositoryLink(
+  target: string,
+  owner: string,
+  repositories: readonly string[],
+): string | null {
+  if (!isExternal(target)) return null;
+  const url = new URL(target);
+  if (!["github.com", "www.github.com"].includes(url.hostname.toLowerCase())) return null;
+
+  const [linkedOwner, linkedRepository] = url.pathname.split("/").filter(Boolean);
+  const repository = linkedRepository?.replace(/\.git$/i, "").toLowerCase();
+  if (
+    repository !== undefined &&
+    repositories.some((configured) => configured.toLowerCase() === repository) &&
+    linkedOwner?.toLowerCase() !== owner.toLowerCase()
+  ) {
+    return `repository link must use the ${owner} organization`;
+  }
+  return null;
+}
+
 /** Schemes that are neither files nor web pages (left alone). */
 function isOtherScheme(target: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(target) && !isExternal(target);
@@ -189,7 +215,9 @@ async function checkExternal(url: string, timeoutMs = 15_000): Promise<string | 
 
 function loadConfig(): Config {
   const path = join(ROOT, "scripts", "doc-links.config.json");
-  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf-8")) as Config) : { ignore: [] };
+  return existsSync(path)
+    ? (JSON.parse(readFileSync(path, "utf-8")) as Config)
+    : { ignore: [], organizationOwner: "", organizationRepositories: [] };
 }
 
 function summarize(title: string, failures: LinkFailure[]): string {
@@ -211,17 +239,26 @@ async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
   const external = args.has("--external") || args.has("--strict-external");
   const strictExternal = args.has("--strict-external");
-  const ignore = loadConfig().ignore.map((entry) => new RegExp(entry.pattern));
+  const config = loadConfig();
+  const ignore = config.ignore.map((entry) => new RegExp(entry.pattern));
 
   const files = markdownFiles(ROOT);
   const links = files.flatMap((file) => extractLinks(file, readFileSync(file, "utf-8")));
   const kept = links.filter((link) => !ignore.some((pattern) => pattern.test(link.target)));
 
   const relativeFailures: LinkFailure[] = [];
+  const organizationFailures: LinkFailure[] = [];
   const externalLinks: DocLink[] = [];
   for (const link of kept) {
-    if (isExternal(link.target)) externalLinks.push(link);
-    else if (!isOtherScheme(link.target)) {
+    if (isExternal(link.target)) {
+      externalLinks.push(link);
+      const reason = checkOrganizationRepositoryLink(
+        link.target,
+        config.organizationOwner,
+        config.organizationRepositories,
+      );
+      if (reason !== null) organizationFailures.push({ ...link, reason });
+    } else if (!isOtherScheme(link.target)) {
       const reason = checkRelative(link);
       if (reason !== null) relativeFailures.push({ ...link, reason });
     }
@@ -247,6 +284,11 @@ async function main(): Promise<void> {
       `::error file=${relative(ROOT, f.file)},line=${f.line}::broken link ${f.target}: ${f.reason}`,
     );
   }
+  for (const f of organizationFailures) {
+    console.log(
+      `::error file=${relative(ROOT, f.file)},line=${f.line}::stale organization link ${f.target}: ${f.reason}`,
+    );
+  }
   for (const f of externalFailures) {
     console.log(
       `::warning file=${relative(ROOT, f.file)},line=${f.line}::unreachable link ${f.target}: ${f.reason}`,
@@ -258,6 +300,7 @@ async function main(): Promise<void> {
     `${files.length} Markdown files, ${kept.length} links (${links.length - kept.length} excluded by config).`,
     "",
     summarize("Relative links and anchors", relativeFailures),
+    summarize("Organization repository ownership", organizationFailures),
     external
       ? summarize(
           `External URLs (${new Set(externalLinks.map((l) => l.target)).size} unique)`,
@@ -269,7 +312,11 @@ async function main(): Promise<void> {
   if (process.env.GITHUB_STEP_SUMMARY)
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
 
-  if (relativeFailures.length > 0 || (strictExternal && externalFailures.length > 0))
+  if (
+    relativeFailures.length > 0 ||
+    organizationFailures.length > 0 ||
+    (strictExternal && externalFailures.length > 0)
+  )
     process.exit(1);
 }
 

@@ -25,6 +25,7 @@ import {
   InvalidFeeCeilingError,
   InvalidInputError,
   InvokeRetryError,
+  isGuardError,
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
@@ -179,6 +180,13 @@ expectTypeOf<GuardError>().not.toExtend<InvalidInputError>();
 // InvalidFeeCeilingError extends InvalidInputError
 expectTypeOf<InvalidFeeCeilingError>().toExtend<InvalidInputError>();
 expectTypeOf<InvalidFeeCeilingError>().toExtend<TypeError>();
+
+// isGuardError narrows an unknown value to GuardError
+declare const unknownValue: unknown;
+if (isGuardError(unknownValue)) {
+  expectTypeOf(unknownValue).toEqualTypeOf<GuardError>();
+  void unknownValue.toJSON();
+}
 
 // ---------------------------------------------------------------------------
 // 4. Options Interfaces Accept Documented Keys

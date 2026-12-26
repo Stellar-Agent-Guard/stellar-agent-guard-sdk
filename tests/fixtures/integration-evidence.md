@@ -40,6 +40,8 @@ l**Note** (feat/fs-durability-auth-refresh-and-readme-sweep, PR #539): Adds the 
 
 **Note** (feat(invoke)/add-invokemany-for-sequential-multi-call-actions, PR #540 for #425): `src/invoke.ts` adds `invokeMany()` as a sequential orchestration wrapper over `invoke()` (preserving input order, sharing a single `deadlineMs` budget, forwarding `signal` and fee ceilings, and stopping on the first `blocked` outcome by default). Each call still runs through the unchanged `invoke()` pipeline, so the contract-side block/admit decision and the five live scenarios recorded below remain valid. A live `npm run test:integration` run was attempted on 2026-11-26: it matched the Phase 1 artifact identity (`f47919f92e78fdd034836aa61955fc338dd56a218c448c37df1867a8c3da0f63`), deployed the SAC token and guard instance (`CBKSIBZTO6XM7Q7YNDUK3AIWBJAPJJWOCUMAWXCOD4VROTZ3HSMPQQQ2`), and stopped at `initialize` with `txBadAuthExtra` (the pre-existing `main` issue noted above).
 
+**Note** (test/688-689-690-691-transport-semaphore-logger-and-heartbeat, PR #768 for #688/#689/#690/#691): `src/invoke.ts` and `src/preflight.ts` now pass surfaced error text through `redactedErrorMessage()`/`sanitizeSurfacedError()`, so a transport error that carries the RPC URL has its URL credentials scrubbed before it reaches a result detail, a typed cause, or a log line. This is a message-formatting change only: the probe, the enforced simulation, signing, broadcast and the guard's block/admit decision are untouched, and no error is reclassified. The five live scenarios recorded below therefore remain valid. No fresh live run was performed for this change.
+
 ## Instance under test
 
 | | |
@@ -570,3 +572,27 @@ node scripts/check-enforcement-evidence.ts --check-structure
 
 The offline checks above passed; they do not substitute for the live-testnet
 scenarios.
+
+## Addendum — 2026-12-22 (PR #754: error predicates and serialization; issues #665, #666, #667, #670)
+
+This PR touches `src/preflight.ts` and `src/invoke.ts` (in addition to `src/errors.ts`, `src/error-predicates.ts`, `src/reasons.ts`, `src/heartbeat.ts`, and `src/index.ts`):
+
+- `src/preflight.ts`: `rateLimitOf()` now calls the exported `parseRetryAfterMs(raw, now)` helper in `src/errors.ts`. The parsing rules are unchanged; the helper only makes the existing `Retry-After` logic testable with a fixed clock.
+- `src/invoke.ts`: brands the `InvokeRetryError` class so `isGuardError()` can recognize it. The error's fields, construction, and `toJSON()` output are unchanged.
+- No policy encoding, authorization signing, enforced simulation, or guard admit/block decision logic was modified; the recorded Phase-2 scenarios above remain the contract-side proof for those decisions.
+
+**The live suite was not run for this change.** No funded `.env.phase2` credentials were available in this contributor checkout, so `npm run test:integration` was not executed and no fresh live enforcement result is claimed. A maintainer with `.env.phase2` should run the live suite against this branch before merge if desired.
+
+### What did run locally
+
+```text
+npm run typecheck
+npm run test:types
+npm run format:check
+npm run lint
+node --import tsx --test tests/unit/errors.test.ts tests/unit/error-predicates.test.ts
+node --import tsx --test --test-name-pattern="concurrency limit and 429|RateLimitedError" tests/unit/preflight.test.ts
+node scripts/check-enforcement-evidence.ts --check-structure
+```
+
+The offline checks above passed; they do not substitute for the live-testnet scenarios.

@@ -75,7 +75,7 @@ pages.
 - [ ] **The heartbeat interval is at most one third of the grace window.**
       `startHeartbeat()` refuses anything slower with `HeartbeatIntervalError`.
       *Verify:* `startHeartbeat()` starts without throwing, with `intervalMs`
-      recorded in the evidence. Docs: [keep the dead-man switch alive](agent-runtime.md#1-keep-the-dead-man-switch-alive).
+      recorded in the evidence. Docs: [keep the dead-man switch alive](agent-runtime.md#1-keep-the-dead-man-switch-alive) and [heartbeat cadence arithmetic](heartbeat-cadence.md).
 - [ ] **The grace window is longer than your worst-case recovery time.** A
       grace shorter than the time it takes an on-call human to fix a broken
       heartbeat freezes the account during every incident.
@@ -87,7 +87,7 @@ pages.
 - [ ] Opt in to bounded heartbeat retry (`retry: { maxAttempts: 3, … }`) so a
       brief RPC outage near the boundary does not freeze the account. Only
       transport failures are retried (`isRetryableHeartbeatFailure()`).
-- [ ] Use an interval of grace / 6 or tighter, leaving room for two missed beats.
+- [ ] Use an interval of grace / 6 or tighter, leaving room for two missed beats. See [the worked arithmetic and recommended ratio](heartbeat-cadence.md#worked-example-seven-day-grace).
 
 ## 3. Heartbeat monitoring
 
@@ -124,11 +124,11 @@ pages.
       loses position on restart.
       *Verify:* restart the listener on testnet; the first page resumes from
       the persisted cursor and no event is replayed or skipped.
-      Docs: [telemetry listener](api/telemetry-listener.md), [safe checkpointing](event-schema.md#safe-telemetry-checkpointing-issue-274).
+      Docs: [telemetry listener](api/telemetry-listener.md), [safe checkpointing](event-schema.md#safe-telemetry-checkpointing-issue-274), [file cursor store durability](fs-durability.md).
 - [ ] **A shared store is keyed by scope.** If one backing store (file, Redis,
       database) serves more than one listener, guard or stream, its
       `save`/`load` key records by the `CursorStoreScope` `{ network, guard, stream }`.
-      *Verify:* two listeners on different guards persist two distinct records.
+      *Verify:* two listeners on different guards persist two distinct records.\n      **One writer per file:** never share a `JsonFileCursorStore` path between\n      two processes — see [file cursor store durability](fs-durability.md).
 - [ ] **Gaps and stream failures alert.** `onGap` and `onStreamError` are wired
       to alerting; `health().state === "failed"` is monitored.
       *Verify:* point the listener at an unreachable RPC on testnet; after

@@ -160,6 +160,17 @@ export interface SetPolicyParams extends AdminOpParams {
 
 export interface RotateAgentKeyParams extends AdminOpParams {
   newAgent: string | Uint8Array | Keypair;
+  /**
+   * The agent key currently registered on the guard, when the caller knows it.
+   *
+   * When supplied, `submitRotateAgentKey()` rejects with `InvalidInputError` if
+   * it equals `newAgent`: a rotation to the same key is a silent no-op that
+   * looks like a completed rotation in logs. The builder never reads the chain,
+   * so when this field is omitted the SDK cannot detect a same-key rotation;
+   * compare the on-chain `AgentPubkey` first, as the admin incident runbook
+   * requires.
+   */
+  currentAgent?: string | Uint8Array | Keypair | undefined;
 }
 
 /** The admin operation an outcome came from. */
@@ -497,13 +508,30 @@ export function submitUnfreeze(params: AdminOpParams): Promise<AdminOpOutcome> {
 
 /**
  * Submit rotate_agent_key to the guard contract with an admin signer.
+ *
+ * When `currentAgent` is supplied and matches `newAgent`, the call rejects with
+ * `InvalidInputError` before any RPC: a rotation to the same key is a no-op that
+ * would look like a completed rotation in logs. Without `currentAgent` the SDK
+ * cannot read the current key, so the caller must compare first (see the admin
+ * incident runbook).
  */
-export function submitRotateAgentKey(params: RotateAgentKeyParams): Promise<AdminOpOutcome> {
+export async function submitRotateAgentKey(params: RotateAgentKeyParams): Promise<AdminOpOutcome> {
+  const nextAgent = agentPublicKey(params.newAgent);
+  if (params.currentAgent !== undefined) {
+    const currentAgent = agentPublicKey(params.currentAgent);
+    if (currentAgent === nextAgent) {
+      throw new InvalidInputError(
+        "newAgent",
+        "same_as_current_key",
+        `the replacement agent key must differ from the current key (${currentAgent}); compare the on-chain AgentPubkey before rotating`,
+      );
+    }
+  }
   return submitAdminOp(
     "rotate_agent_key",
     params,
     buildRotateAgentKeyCall(params.guard, params.newAgent),
-    { op: "rotate_agent_key", guard: params.guard, newAgent: agentPublicKey(params.newAgent) },
+    { op: "rotate_agent_key", guard: params.guard, newAgent: nextAgent },
   );
 }
 
@@ -579,14 +607,22 @@ export async function previewSetPolicy(params: PreviewSetPolicyParams): Promise<
   try {
     current = (await fetchGuardPolicyAndWindow(params.server, params.guard)).policy;
   } catch (error) {
-    failures.push(previewFailure("preview", "current_policy_unreadable", "policy", error));
+    failures.push(
+      previewFailure(
+        "preview",
+        "current_policy_unreadable",
+        "policy",
+        "current policy read",
+        error,
+      ),
+    );
   }
 
   let hash = "";
   try {
     hash = policyHash(params.policy);
   } catch (error) {
-    failures.push(previewFailure("preview", "policy_not_hashable", "policy", error));
+    failures.push(previewFailure("preview", "policy_not_hashable", "policy", "policy hash", error));
   }
 
   const sdkFailures = validateGuardPolicy(params.policy, { guardAddress: params.guard });
@@ -611,7 +647,9 @@ export async function previewSetPolicy(params: PreviewSetPolicyParams): Promise<
         failures.push({
           path: "policy",
           rule: result.rule ?? "contract_rejected",
-          message: result.message ?? "the guard contract rejected the policy",
+          message: `contract validation failed: ${
+            result.message ?? "the guard contract rejected the policy"
+          }`,
           source: "contract",
         });
       }
@@ -626,7 +664,7 @@ export async function previewSetPolicy(params: PreviewSetPolicyParams): Promise<
   try {
     diff = policyDiff(current ?? EMPTY_POLICY, params.policy);
   } catch (error) {
-    failures.push(previewFailure("preview", "policy_not_diffable", "policy", error));
+    failures.push(previewFailure("preview", "policy_not_diffable", "policy", "policy diff", error));
   }
 
   return {
@@ -642,20 +680,27 @@ function normalizeFailure(
   source: PolicyPreviewFailureSource,
   failure: PolicyFailure | PolicyEncodingFailure,
 ): PolicyPreviewFailure {
-  return { source, path: failure.path, rule: failure.rule, message: failure.message };
+  return {
+    source,
+    path: failure.path,
+    rule: failure.rule,
+    message: `${source} validation failed: ${failure.message}`,
+  };
 }
 
 function previewFailure(
   source: PolicyPreviewFailureSource,
   rule: string,
   path: string,
+  stage: string,
   error: unknown,
 ): PolicyPreviewFailure {
+  const detail = error instanceof Error ? error.message : String(error);
   return {
     source,
     path,
     rule,
-    message: error instanceof Error ? error.message : String(error),
+    message: `preview ${stage} failed: ${detail}`,
   };
 }
 
