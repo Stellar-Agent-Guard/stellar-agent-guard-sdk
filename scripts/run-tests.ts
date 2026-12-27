@@ -46,6 +46,10 @@ interface RunPlan {
   files: string[];
   concurrency: number | null;
   needsEnvFile: boolean;
+  /** Directories whose tests the offline guard blocks (issue #695). */
+  offlineGuardDirs: string[];
+  /** True when every selected file is guarded (a pure unit run). */
+  strictOfflineGuard: boolean;
 }
 
 /** Files in a project's directory that match its pattern, in a stable order. */
@@ -65,6 +69,10 @@ function planFor(name: string): RunPlan {
       // Shared on-chain state across the live files: never run them in parallel.
       concurrency: 1,
       needsEnvFile: projects.some((project) => project.needsEnvFile),
+      offlineGuardDirs: projects
+        .filter((project) => project.offlineGuard)
+        .map((project) => project.dir),
+      strictOfflineGuard: false,
     };
   }
   const project = TEST_PROJECTS[name];
@@ -73,17 +81,38 @@ function planFor(name: string): RunPlan {
     console.error(`unknown test project "${name}". Known projects: ${known}`);
     process.exit(2);
   }
+  const files = projectFiles(project);
   return {
     label: `${name} — ${project.description}`,
-    files: projectFiles(project),
+    files,
     concurrency: project.concurrency,
     needsEnvFile: project.needsEnvFile,
+    offlineGuardDirs: project.offlineGuard ? [project.dir] : [],
+    // A project with the guard enabled has only guarded files, so a call with
+    // no test frame in its stack is a failure rather than a hole.
+    strictOfflineGuard: project.offlineGuard,
   };
+}
+
+/** Environment for the child runner, including the offline guard's scope. */
+function childEnv(plan: RunPlan): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (plan.offlineGuardDirs.length > 0) {
+    env["GUARD_OFFLINE_TEST_DIRS"] = plan.offlineGuardDirs.join(",");
+    env["GUARD_OFFLINE_STRICT"] = plan.strictOfflineGuard ? "1" : "0";
+  }
+  return env;
 }
 
 function nodeArgs(plan: RunPlan, coverage: boolean, watch: boolean): string[] {
   const args: string[] = [];
   for (const loader of SHARED_IMPORTS) args.push("--import", loader);
+  if (plan.offlineGuardDirs.length > 0) {
+    // A relative specifier avoids the Windows absolute-path trap in the ESM
+    // loader (`D:\...` is parsed as the `d:` URL scheme). The child runs with
+    // `cwd: ROOT`, so this resolves to the same file on every platform.
+    args.push("--import", "./tests/unit/offline-guard.ts");
+  }
   args.push("--test");
   if (watch) args.push("--watch");
   if (plan.concurrency !== null) args.push(`--test-concurrency=${plan.concurrency}`);
@@ -159,7 +188,7 @@ async function main(): Promise<void> {
     const child = spawn(process.execPath, nodeArgs(plan, coverage, watch), {
       cwd: ROOT,
       stdio: "inherit",
-      env: process.env,
+      env: childEnv(plan),
     });
     child.on("error", (error: Error) => {
       cleanupEphemeral();
@@ -177,7 +206,7 @@ async function main(): Promise<void> {
   const result = spawnSync(process.execPath, nodeArgs(plan, coverage, watch), {
     cwd: ROOT,
     stdio: "inherit",
-    env: process.env,
+    env: childEnv(plan),
   });
 
   cleanupEphemeral();

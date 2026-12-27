@@ -32,6 +32,12 @@ on:
       - ".github/workflows/release-dry-run.yml"
   workflow_dispatch:
 
+# Issue #694: only the newest packaging run for a PR matters. It uses no
+# credential and publishes nothing, so cancelling a superseded run is safe.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

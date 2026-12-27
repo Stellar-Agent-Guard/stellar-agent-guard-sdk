@@ -36,6 +36,12 @@ on:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC, alongside Dependabot
   workflow_dispatch:
 
+# Issue #694: a newer docs push makes an older link sweep stale. It is
+# read-only and publishes nothing, so cancelling the superseded run is safe.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

@@ -225,3 +225,51 @@ describe("formatDmsCountdown (issue #467)", () => {
     assert.throws(() => formatDmsCountdown(at(10n), p, { nowSecs: 1085 as never }), TypeError);
   });
 });
+
+describe("DMS window is ledger-based (unix seconds): no local time, no DST (issue #687)", () => {
+  const p = policy(grace);
+
+  const UTC_MIDNIGHT = 1_735_689_600n;
+  const heartbeat = UTC_MIDNIGHT - grace;
+
+  it("counts the deadline exactly to the second on both sides", () => {
+    const oneSecondBefore = status({ last_heartbeat: heartbeat, now: UTC_MIDNIGHT - 1n });
+    const atDeadline = status({ last_heartbeat: heartbeat, now: UTC_MIDNIGHT });
+    const oneSecondAfter = status({ last_heartbeat: heartbeat, now: UTC_MIDNIGHT + 1n });
+
+    assert.equal(deadManRemaining(oneSecondBefore, p), 1n);
+    assert.equal(dmsUrgency(oneSecondBefore, p), "warn");
+    assert.equal(formatDmsCountdown(oneSecondBefore, p).remainingSecs, 1n);
+    assert.equal(formatDmsCountdown(oneSecondBefore, p).short, "warn · 1s left");
+
+    assert.equal(deadManRemaining(atDeadline, p), 0n);
+    assert.equal(dmsUrgency(atDeadline, p), "expired");
+    assert.equal(formatDmsCountdown(atDeadline, p).state, "expired");
+    assert.equal(formatDmsCountdown(atDeadline, p).short, "expired");
+
+    assert.equal(deadManRemaining(oneSecondAfter, p), -1n);
+    assert.equal(dmsUrgency(oneSecondAfter, p), "expired");
+    assert.equal(formatDmsCountdown(oneSecondAfter, p).state, "expired");
+    assert.equal(formatDmsCountdown(oneSecondAfter, p).remainingSecs, -1n);
+  });
+
+  it("is unaffected by a DST wall-clock relabeling: only unix seconds count", () => {
+    const base = status({ last_heartbeat: heartbeat, now: UTC_MIDNIGHT - 50n });
+    const springForward = status({
+      last_heartbeat: heartbeat + 3_600n,
+      now: UTC_MIDNIGHT - 50n + 3_600n,
+    });
+    assert.equal(deadManRemaining(base, p), deadManRemaining(springForward, p));
+    assert.equal(dmsUrgency(base, p), dmsUrgency(springForward, p));
+    assert.deepEqual(formatDmsCountdown(base, p), formatDmsCountdown(springForward, p));
+  });
+
+  it("falls exactly one second closer per real second past a UTC-midnight deadline", () => {
+    const oneSecondAfter = status({ last_heartbeat: heartbeat, now: UTC_MIDNIGHT + 1n });
+    const twoSecondsAfter = status({ last_heartbeat: heartbeat, now: UTC_MIDNIGHT + 2n });
+    assert.equal(deadManRemaining(oneSecondAfter, p), -1n);
+    assert.equal(deadManRemaining(twoSecondsAfter, p), -2n);
+    assert.equal(formatDmsCountdown(oneSecondAfter, p).remainingSecs, -1n);
+    assert.equal(formatDmsCountdown(twoSecondsAfter, p).remainingSecs, -2n);
+  });
+});
