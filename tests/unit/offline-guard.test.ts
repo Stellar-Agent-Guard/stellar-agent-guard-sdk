@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { spawnFile } from "./spawn-file.ts";
 import {
   guardedStackFrame,
+  isLoopbackUrl,
   isOfflineGuardDisabled,
   shouldBlockNetworkCall,
 } from "./offline-guard.ts";
@@ -75,6 +76,16 @@ describe("offline guard caller scoping", () => {
   it("does not attribute an integration frame to the unit suite", () => {
     const stack = ["Error", "    at file:///repo/tests/integration/invoke.test.ts:7:1"].join("\n");
     assert.equal(guardedStackFrame(stack, ["tests/unit"]), null);
+  });
+
+  it("allows only loopback URLs so local test servers stay usable", () => {
+    assert.equal(isLoopbackUrl("http://127.0.0.1:8000/rpc"), true);
+    assert.equal(isLoopbackUrl("http://localhost:8000/rpc"), true);
+    assert.equal(isLoopbackUrl(new URL("http://[::1]:8000/rpc")), true);
+    assert.equal(isLoopbackUrl("https://soroban-testnet.stellar.org"), false);
+    assert.equal(isLoopbackUrl("http://localhost.example.com:8000"), false);
+    assert.equal(isLoopbackUrl("not a url"), false);
+    assert.equal(isLoopbackUrl(undefined), false);
   });
 
   it("blocks an unattributed call only in a strict (pure unit) run", () => {

@@ -23,6 +23,7 @@
  * an explicit `allowNetwork: true` option for a child process that must reach
  * the network. Integration and live-suite projects never load this module.
  */
+import { isIP } from "node:net";
 import { rpc } from "@stellar/stellar-sdk";
 
 /** Comma-separated test directories whose calls are blocked. */
@@ -44,6 +45,40 @@ export interface OfflineGuardOptions {
 /** Normalise a path to forward slashes so Windows and POSIX stacks match. */
 function normalisePath(value: string): string {
   return value.replace(/\\/gu, "/");
+}
+
+/** Whether a hostname points only at this machine (localhost, 127.0.0.0/8, ::1). */
+export function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+  if (host === "localhost" || host === "::1") return true;
+  return isIP(host) === 4 && host.startsWith("127.");
+}
+
+/**
+ * Whether a fetch input or RPC target URL is loopback-only.
+ *
+ * Unit tests that drive a real in-process HTTP server over 127.0.0.1 stay
+ * offline and deterministic, so they are not blocked. Anything that cannot be
+ * parsed is treated as non-loopback (fail closed).
+ */
+export function isLoopbackUrl(value: unknown): boolean {
+  let raw: string | null = null;
+  if (typeof value === "string") raw = value;
+  else if (value instanceof URL) raw = value.href;
+  else if (typeof Request !== "undefined" && value instanceof Request) raw = value.url;
+  if (raw === null) return false;
+  try {
+    return isLoopbackHostname(new URL(raw).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The URL an `rpc.Server` instance targets, if it exposes one. */
+function rpcServerUrl(target: unknown): unknown {
+  if (typeof target !== "object" || target === null) return undefined;
+  const record = target as Record<string, unknown>;
+  return record["serverURL"] ?? record["serverUrl"] ?? record["url"];
 }
 
 /** The guarded directories from the current environment. */
@@ -149,7 +184,9 @@ export function installOfflineGuard(options: OfflineGuardOptions): void {
       ...args: Parameters<typeof fetch>
     ): ReturnType<typeof fetch> {
       const decision = callerDecision(options);
-      if (decision.block) throw offlineNetworkError("fetch()", decision.testFile);
+      if (decision.block && !isLoopbackUrl(args[0])) {
+        throw offlineNetworkError("fetch()", decision.testFile);
+      }
       return options.realFetch.apply(this, args);
     } as typeof fetch;
     globalThis.fetch = guardedFetch;
@@ -165,7 +202,7 @@ export function installOfflineGuard(options: OfflineGuardOptions): void {
       const real = descriptor.value as (...args: unknown[]) => unknown;
       const stub = function guardedRpcMethod(this: unknown, ...args: unknown[]): unknown {
         const decision = callerDecision(options);
-        if (decision.block) {
+        if (decision.block && !isLoopbackUrl(rpcServerUrl(this))) {
           throw offlineNetworkError(`rpc.Server#${name}()`, decision.testFile);
         }
         return real.apply(this, args);
