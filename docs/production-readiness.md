@@ -36,7 +36,7 @@ pages.
       chain with `fetchGuardPolicyAndWindow()` and compare it with the reviewed
       file with `policyDiff()`; render it for reviewers with `describePolicy(policy, { detail: true })`.
       *Verify:* `policyDiff(reviewed, deployed)` returns `[]`.
-      Docs: [policy JSON](api/policy-json.md), [API reference](api-reference.md#describing-a-policy-issue-343).
+      Docs: [policy JSON](api/policy-json.md), [choosing a policy preset safely](policy-presets-guide.md), [API reference](api-reference.md#describing-a-policy-issue-343).
 - [ ] **The policy passes validation with the guard address supplied.**
       `validateGuardPolicy(policy, { guardAddress })` (or
       [`validateGuardPolicyAgainstSchema()`](api/policy-schema.md)) reports no
