@@ -239,6 +239,7 @@ Every contributor-facing `package.json` script is listed below with its purpose 
 | `typecheck` | Type-check all TypeScript files without emitting build artifacts. | `ci` (Linux & Windows), `publish` |
 | `check:strict-ratchet` | Verify `strict`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` stay `true`. | `ci` (Linux) |
 | `check:docs` | Compile every fenced `ts`/`typescript` block in docs and root Markdown in isolation. | `ci` (Linux) |
+| `check:workflows` | Verify every workflow job has an explicit timeout, every workflow declares a concurrency group, and publish never cancels an in-progress run. | `ci` (Linux & Windows, via unit tests) |
 | `lint` | Run ESLint across the repository. | `ci` (Linux & Windows), `publish` |
 | `format` | Format repository files in place with Prettier. | No (local fix) |
 | `format:check` | Check formatting against Prettier rules without modifying files. | `ci` (Linux) |
