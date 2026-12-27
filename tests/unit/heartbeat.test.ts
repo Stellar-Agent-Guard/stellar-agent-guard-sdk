@@ -1793,8 +1793,22 @@ describe("JsonFileHeartbeatStateStore (issue #680)", () => {
       await first.save({ at: 900_000, ledger: 42 });
 
       // Simulated restart: a brand-new store instance reads the same path.
-      const restarted = new JsonFileHeartbeatStateStore({ path });
-      assert.deepEqual(await restarted.load(), { at: 900_000, ledger: 42 });
+      const restartedFile = new JsonFileHeartbeatStateStore({ path });
+      assert.deepEqual(await restartedFile.load(), { at: 900_000, ledger: 42 });
+
+      // Track every save so the test can await the checkpoint write instead of
+      // polling the file while the atomic rename is in flight: on Windows a
+      // concurrent read of the destination can make the rename fail with
+      // EPERM/EBUSY, which would leave the old checkpoint behind.
+      const pendingSaves: Promise<void>[] = [];
+      const restarted: HeartbeatStateStore = {
+        load: () => restartedFile.load(),
+        save: (state) => {
+          const pending = restartedFile.save(state);
+          pendingSaves.push(pending);
+          return pending;
+        },
+      };
 
       const clock = fakeClock();
       clock.advanceTo(905_000);
@@ -1821,16 +1835,14 @@ describe("JsonFileHeartbeatStateStore (issue #680)", () => {
       await flush();
       await handle.stop();
 
-      // The checkpoint write runs off the beat loop, so wait for the atomic
-      // rename to land before a fresh process reads it (slow on Windows).
+      // The checkpoint write runs off the beat loop: wait for the save itself
+      // to finish before a fresh process reads the file.
+      for (let turn = 0; turn < 10 && pendingSaves.length === 0; turn += 1) await flush();
+      assert.ok(pendingSaves.length > 0, "the beat must schedule a checkpoint save");
+      await Promise.all(pendingSaves);
+
       const afterRestart = new JsonFileHeartbeatStateStore({ path });
-      let persisted = await afterRestart.load();
-      const waitUntil = Date.now() + 2_000;
-      while (persisted?.ledger !== 43 && Date.now() < waitUntil) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        persisted = await afterRestart.load();
-      }
-      assert.deepEqual(persisted, { at: 906_000, ledger: 43 });
+      assert.deepEqual(await afterRestart.load(), { at: 906_000, ledger: 43 });
     } finally {
       cleanup();
     }

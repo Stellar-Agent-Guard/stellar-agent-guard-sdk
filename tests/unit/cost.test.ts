@@ -36,7 +36,7 @@ import {
   type WindowSpendSnapshot,
 } from "../../src/cost.ts";
 import { InvalidFeeCeilingError, InvalidInputError } from "../../src/errors.ts";
-import { INCLUSION_FEE } from "../../src/tx.ts";
+import { INCLUSION_FEE, MAX_FEE_STROOPS, normalizeFeeStroops } from "../../src/tx.ts";
 import { unsafeContractAddress } from "../../src/policy.ts";
 import type { PreFlightDecision } from "../../src/preflight.ts";
 import type { ContractCall } from "../../src/tx.ts";
@@ -313,6 +313,86 @@ describe("CostPreChecker fee ceiling validation (#345)", () => {
     const decision = await checker.check(CALL);
     assert.equal(decision.kind, "over_budget");
     assert.equal(decision.feeCeilingStroops, 1_000n);
+  });
+});
+
+describe("Inclusion-fee and fee-ceiling boundaries (issue #686)", () => {
+  const max = MAX_FEE_STROOPS;
+
+  it("accepts a zero fee ceiling as valid, maximally strict configuration", () => {
+    assert.equal(exceedsCeiling(0n, 0n), false);
+    assert.equal(exceedsCeiling(1n, 0n), true);
+  });
+
+  it("accepts the exact maximum fee ceiling as bigint and decimal string", () => {
+    assert.equal(exceedsCeiling(max, max), false);
+    assert.equal(
+      exceedsCeiling(max, max.toString() as unknown as bigint),
+      false,
+      "a decimal-string ceiling beyond Number.MAX_SAFE_INTEGER must parse exactly",
+    );
+    assert.equal(normalizeFeeStroops(max.toString(), "maxFeeStroops", true), max);
+  });
+
+  it("rejects a fee ceiling above the u64 maximum with a typed error", () => {
+    assert.throws(() => exceedsCeiling(1n, max + 1n), InvalidInputError);
+    assert.throws(
+      () => exceedsCeiling(1n, (max + 1n).toString() as unknown as bigint),
+      InvalidInputError,
+    );
+  });
+
+  it("rejects negative fee ceilings with a typed error", () => {
+    assert.throws(() => exceedsCeiling(1n, -1n), InvalidFeeCeilingError);
+    assert.throws(() => exceedsCeiling(1n, "-1" as unknown as bigint), InvalidInputError);
+  });
+
+  it("parses decimal strings beyond Number.MAX_SAFE_INTEGER without precision loss", () => {
+    const beyondSafe = "9007199254740993";
+    assert.equal(Number.isSafeInteger(Number(beyondSafe)), false);
+    assert.equal(normalizeFeeStroops(beyondSafe, "maxFeeStroops", true), 9_007_199_254_740_993n);
+    assert.equal(exceedsCeiling(9_007_199_254_740_993n, beyondSafe as unknown as bigint), false);
+    assert.equal(exceedsCeiling(9_007_199_254_740_994n, beyondSafe as unknown as bigint), true);
+  });
+
+  it("rejects malformed fee strings instead of coercing them", () => {
+    for (const bad of ["5e4", "1.5", " 1", "", "abc", "1e7"]) {
+      assert.throws(
+        () => exceedsCeiling(1n, bad as unknown as bigint),
+        InvalidInputError,
+        `expected ${JSON.stringify(bad)} to be refused`,
+      );
+    }
+  });
+
+  describe("total fee ceiling boundary (exact ceiling allowed, one stroop above rejected)", () => {
+    const inclusion = BigInt(INCLUSION_FEE);
+
+    it("prices a total exactly at the ceiling as within budget with zero surplus", async () => {
+      const resourceFee = 1_000n;
+      const ceiling = resourceFee + inclusion;
+      const checker = new CostPreChecker({
+        interceptor: fakeInterceptor(admissible(resourceFee)),
+        maxFeeStroops: ceiling,
+      });
+      const decision = await checker.check(CALL);
+      assert.equal(decision.kind, "within_budget");
+      assert.equal(decision.totalFeeStroops, ceiling);
+      assert.equal(decision.surplusStroops, 0n);
+    });
+
+    it("rejects a total one stroop above the ceiling as over budget", async () => {
+      const resourceFee = 1_000n;
+      const ceiling = resourceFee + inclusion;
+      const checker = new CostPreChecker({
+        interceptor: fakeInterceptor(admissible(resourceFee + 1n)),
+        maxFeeStroops: ceiling,
+      });
+      const decision = await checker.check(CALL);
+      assert.equal(decision.kind, "over_budget");
+      assert.equal(decision.totalFeeStroops, ceiling + 1n);
+      assert.equal(decision.surplusStroops, 0n);
+    });
   });
 });
 
