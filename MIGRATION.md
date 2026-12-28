@@ -602,3 +602,13 @@ counted in the new `PollResult.dropped` object. If a custom RPC omits
 `contractId` for committed events, those events will now be dropped (fail
 closed); use an RPC that reports it, or consume the diagnostic streams that
 already attribute events to the configured guard.
+
+## Migration from manual middleware (adapters)
+
+Teams that wrapped the interceptor by hand in a framework middleware can move to
+the maintained adapters. See the
+[migration section](docs/api/framework-adapters.md#migration-from-manual-middleware)
+in the framework adapters API reference for before/after examples for LangChain,
+ElizaOS, MCP and Vercel AI, the behaviour changes (error class, blocked payload,
+hook timing), and the invariants that must not change (fail-closed defaults, no
+network on mapping failure).

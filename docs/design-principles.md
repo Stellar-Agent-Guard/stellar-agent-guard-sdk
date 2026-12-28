@@ -132,7 +132,9 @@ runtime set.
 A new runtime dependency requires a maintainer decision (`tier:maintainer-decision`)
 that names what the dependency replaces, its tree size, and why calling
 `@stellar/stellar-sdk` directly cannot cover it. `devDependencies` are unaffected —
-they never ship to consumers.
+they never ship to consumers. The full rationale, rejected alternatives, and
+reopening criteria are recorded in
+[ADR: Single Runtime Dependency](adr-single-dependency.md).
 
 ---
 

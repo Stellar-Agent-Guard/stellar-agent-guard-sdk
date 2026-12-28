@@ -17,6 +17,14 @@ User-facing changes need an **Unreleased** row in [`CHANGELOG.md`](CHANGELOG.md)
 added in the same PR as the change; changes no user can observe (CI, tests, internal
 docs) need none.
 
+## Pull request checklist
+
+The canonical PR checklist lives in
+[`.github/pull_request_template.md`](.github/pull_request_template.md) and is
+filled out on every pull request without duplicating items here. It covers
+one-file-per-commit hygiene, public-API docs/changelog updates, live-suite
+evidence when the enforcement path changes, and the local gates below.
+
 ## One commit per logical unit, **per file** — the hard rule
 
 Every commit **and every push** must touch **exactly one file**. Not "on average" —
@@ -128,6 +136,48 @@ It is:
 A green `ci` therefore means "the required checks ran", not "the live suite ran on this
 change". The committed evidence file is the record for the change itself.
 
+## Module Map
+
+To help contributors land changes in the right place without opening a dozen files, this module map defines the ownership, responsibilities, prohibitions, dependency direction, and main unit tests for every file in `src/`.
+
+Refer to [`docs/design-principles.md`](docs/design-principles.md) for overarching commitments (fail-closed, no secrets, single runtime dependency, additive-only 0.x, browser-safe core, and logger-optional silence).
+
+| File | Responsibility | What it must not do / Prohibitions | Dependency direction | Main test file |
+| --- | --- | --- | --- | --- |
+| `src/adapters/elizaos.ts` | ElizaOS framework adapter (structural hook) | Must not hold secret keys or invoke RPC directly | Depends on `src/index.ts`, `src/adapters/shared.ts` | `tests/unit/adapters.test.ts` |
+| `src/adapters/langchain.ts` | LangChain framework adapter (structural hook) | Must not hold secret keys or invoke RPC directly | Depends on `src/index.ts`, `src/adapters/shared.ts` | `tests/unit/adapters.test.ts` |
+| `src/adapters/mcp.ts` | Model Context Protocol adapter | Must not hold secret keys or invoke RPC directly | Depends on `src/index.ts`, `src/adapters/shared.ts` | `tests/unit/adapters.test.ts` |
+| `src/adapters/shared.ts` | Shared adapter helpers and error normalization | Must not contain core business policy or RPC logic | Independent utility layer | `tests/unit/adapters.test.ts` |
+| `src/adapters/validate.ts` | Adapter payload and config validation helpers | Must not modify transactions or bypass pre-flight | Depends on base types and errors | `tests/unit/adapters.test.ts` |
+| `src/adapters/vercelai.ts` | Vercel AI SDK framework adapter | Must not hold secret keys or invoke RPC directly | Depends on `src/index.ts`, `src/adapters/shared.ts` | `tests/unit/vercelai-adapter.test.ts` |
+| `src/admin.ts` | Administrative operations and policy updates | Must not bypass signer verification or policy validation | Depends on `src/tx.ts`, `src/policy.ts` | `tests/unit/admin.test.ts` |
+| `src/clock.ts` | Time provider and wall-clock checks | Must not depend on network state or external time servers | Pure utility | `tests/unit/invoke-timing.test.ts` |
+| `src/cost.ts` | Simulation cost pre-checking and resource estimation | Must not execute broadcast or mutate ledger state | Depends on Stellar SDK | `tests/unit/cost.test.ts` |
+| `src/dms.ts` | Dead-man switch heartbeat and countdown calculations | Must not store credentials or bypass active checks | Depends on policy and time modules | `tests/unit/dms.test.ts` |
+| `src/error-predicates.ts` | Typed error classification and prediction predicates | Must not throw unhandled exceptions | Pure utility | `tests/unit/error-predicates.test.ts` |
+| `src/errors.ts` | Custom error hierarchy (`GuardError`, `SimulationError`, etc.) | Must not contain business logic or network calls | Base error layer | `tests/unit/errors.test.ts` |
+| `src/events.ts` | Guard event decoding and telemetry record serialization | Must not execute network calls or sign transactions | Depends on Stellar SDK | `tests/unit/events.test.ts` |
+| `src/fs.ts` | Filesystem configuration and policy loaders | Must not assume non-Node environments (browser safe subpath) | Node-only subpath | `tests/unit/fs.test.ts` |
+| `src/hash.ts` | Cryptographic hashing and auth digest utilities | Must not accept or store private keys (Principle #2) | Pure crypto wrapper | `tests/unit/auth-checked-vocabulary.test.ts` |
+| `src/heartbeat.ts` | Heartbeat transaction builder and submission helpers | Must not manage custodial seeds or private keys | Depends on `src/tx.ts` | `tests/unit/heartbeat.test.ts` |
+| `src/index.ts` | Public package entry point and exports | Must not perform root Node-only I/O (Principle #5) | Re-exports all public modules | `tests/unit/exports.test.ts` |
+| `src/logger.ts` | Optional redacting logger implementation | Must not emit logs by default or depend on external loggers (Principle #6) | Pure formatting layer | `tests/unit/logger.test.ts` |
+| `src/policy-diff.ts` | Policy comparison and diffing utilities | Must not modify policies or execute transactions | Pure calculation layer | `tests/unit/policy-diff.test.ts` |
+| `src/policy-json.ts` | JSON serialization and parsing of policy configs | Must not bypass schema validation rules | Depends on `src/policy-schema.ts` | `tests/unit/policy.test.ts` |
+| `src/policy-preflight.ts` | Policy-driven pre-flight simulation rules | Must not broadcast transactions | Depends on `src/policy.ts`, `src/preflight.ts` | `tests/unit/policy.test.ts` |
+| `src/policy-schema.ts` | Policy JSON schema definition and validation | Must not perform network requests | Independent schema layer | `tests/unit/policy-schema.test.ts` |
+| `src/policy.ts` | Core policy rule validation and evaluation (`src/policy.ts`) | Must not use optimistic defaults on error (Principle #1: fail closed) | Core rule layer | `tests/unit/policy.test.ts` |
+| `src/preflight.ts` | Pre-flight interception engine (`src/preflight.ts`) | Must not broadcast transactions or handle secrets (Principle #2) | Depends on `src/policy.ts`, `src/transport.ts` | `tests/unit/preflight.test.ts` |
+| `src/reasons.ts` | Reason codes, messages, and explanation dictionary | Must not execute network logic | Pure vocabulary layer | `tests/unit/reasons.test.ts` |
+| `src/retry.ts` | Resilient operation retry scheduler | Must not retry undetermined simulation failures indefinitely | Pure control flow | `tests/unit/invoke-onretry.test.ts` |
+| `src/semaphore.ts` | Concurrency limiter for RPC and simulation requests | Must not block the main thread indefinitely | Pure concurrency utility | `tests/unit/semaphore.test.ts` |
+| `src/trace.ts` | Dry-run trace step collector and inspection | Must not modify execution outcomes | Pure telemetry collector | `tests/unit/invoke-dry-run.test.ts` |
+| `src/transfer.ts` | Asset transfer parameter extraction and validation | Must not perform unauthorized token transfers | Depends on Stellar SDK | `tests/unit/transfer.test.ts` |
+| `src/transport.ts` | Soroban RPC transport wrapper and communication | Must not store private keys or secrets (Principle #2) | Depends on Stellar SDK | `tests/unit/transport.test.ts` |
+| `src/tx.ts` | Transaction building, signing, and broadcast (`src/tx.ts`) | Must not custodies private keys or store seed material (Principle #2) | Depends on Stellar SDK, `src/preflight.ts` | `tests/unit/tx.test.ts` |
+| `src/user-message.ts` | End-user-safe error messages (`toUserMessage`) mapped from error classes and reason codes | Must not throw or leak addresses, hashes or internals | Depends on `src/errors.ts`, `src/reasons.ts` | `tests/unit/errors.test.ts` |
+| `src/wasm.ts` | Contract WASM hash verification utilities | Must not download arbitrary code from unverified sources | Pure cryptographic check | `tests/unit/wasm.test.ts` |
+
 ## Branch lifecycle
 
 - All work happens on a feature branch and lands through a pull request. **Never push to
@@ -206,6 +256,22 @@ Version bumps, tags, npm publish, and the 0.x breaking-change policy are
 documented in [`docs/releasing.md`](docs/releasing.md) — publishing itself is
 maintainer-only (npm 2FA/automation token, outside this repo).
 
+## API reference (TypeDoc)
+
+`npm run docs:api` builds an HTML API reference for everything exported from
+`src/index.ts` (configured in `typedoc.json`) into `docs/generated/`. The output
+is git-ignored, is never committed, and is not part of the published package
+(`files` only ships `dist`, `README.md` and `LICENSE`).
+
+- **Regenerate it** whenever you add, rename or change the signature of an
+  export, or edit a doc comment on one.
+- **Every export needs a doc comment.** The build fails on a new exported symbol
+  without documentation (and on any other new TypeDoc warning). Existing gaps are
+  listed in `scripts/api-docs-baseline.json`; that list may only shrink —
+  document the symbol and delete its entry rather than adding to it.
+- The hand-written pages under `docs/` remain the curated reference
+  ([`docs/api-reference.md`](docs/api-reference.md)); the generated output is for
+  local browsing.
 ## Local gates before pushing
 
 ```bash
@@ -220,6 +286,54 @@ npm run test:integration   # live testnet; needs .env.phase2 (template: .env.pha
 node scripts/check-doc-links.ts   # docs PRs: relative links + anchors (the `links` workflow, #140)
 npm run check:docs   # compiles every fenced ts/typescript block in docs/ + root Markdown
 ```
+
+### Script reference
+
+Every contributor-facing `package.json` script is listed below with its purpose and whether CI runs it. Internal or one-off scripts (`prepublishOnly`, `policy-schema:bootstrap`, `vectors:auth-digest`) are tracked in the allowlist inside `tests/unit/doc-script-coverage.test.ts`.
+
+| Script | Purpose | CI |
+| --- | --- | --- |
+| `build` | Compile TypeScript sources into `dist/` (`tsconfig.build.json`). | `ci` (Linux & Windows), `publish`, `release-dry-run` |
+| `typecheck` | Type-check all TypeScript files without emitting build artifacts. | `ci` (Linux & Windows), `publish` |
+| `check:strict-ratchet` | Verify `strict`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` stay `true`. | `ci` (Linux) |
+| `check:docs` | Compile every fenced `ts`/`typescript` block in docs and root Markdown in isolation. | `ci` (Linux) |
+| `check:workflows` | Verify every workflow job has an explicit timeout, every workflow declares a concurrency group, and publish never cancels an in-progress run. | `ci` (Linux & Windows, via unit tests) |
+| `lint` | Run ESLint across the repository. | `ci` (Linux & Windows), `publish` |
+| `format` | Format repository files in place with Prettier. | No (local fix) |
+| `format:check` | Check formatting against Prettier rules without modifying files. | `ci` (Linux) |
+| `test` | Run the offline unit test suite. | `ci` (Linux & Windows), `publish` |
+| `test:unit` | Alias for `test`; run the offline unit test suite. | No (covered via `npm test`) |
+| `test:watch` | Run unit tests in Node watch mode for local development. | No (local only) |
+| `test:integration` | Run the live Stellar testnet integration suite (ephemeral or `.env.phase2`). | `live-suite` (scheduled/manual; never on PRs) |
+| `test:all` | Run both unit and integration suites in a single invocation. | No (requires testnet credentials) |
+| `test:coverage` | Run all tests with Node's `--experimental-test-coverage`. | No (requires testnet credentials) |
+| `test:coverage:floor` | Enforce per-file `c8` coverage thresholds on `src/preflight.ts`, `src/policy.ts`, and `src/invoke.ts`. | `ci` (Linux) |
+| `test:mutation` | Run the deterministic 60-mutant sample against verdict-critical modules. | `mutation` (scheduled/manual; informational) |
+| `test:mutation:list` | List candidate mutation sites without executing tests. | No (local only) |
+| `test:repeat` | Run the unit suite repeatedly (default 20, `--times N`, max 50), printing iteration and seed, stopping at the first failure, to expose flaky tests. | No (local only) |
+| `test:exports` | Pack the tarball and verify every declared `exports` entry resolves. | `ci` (Linux) |
+| `exports:print` | Print every resolved `exports` subpath, its targets and whether each exists in `dist/`; exits non-zero if a target is missing. | No (local only) |
+| `test:pack` | Assert the npm tarball ships only `dist/` and package metadata. | `ci` (Linux & Windows), `release-dry-run` |
+| `test:packed-install` | Install the packed tarball in an isolated directory and verify consumer imports. | `ci` (Linux & Windows) |
+| `test:types` | Run `expect-type` type-level regression tests against public exports. | `ci` (Linux) |
+| `test:types:packed` | Verify emitted `.d.ts` files in the packed tarball under consumer TypeScript settings. | `ci` (Linux) |
+| `test:browser` | Bundle the built root entry for `platform: "browser"` and fail on `node:*` imports. | `ci` (Linux) |
+| `check:bundle-size` | Check built root and `./fs` bundle sizes against `scripts/bundle-size.budget.json`. | `ci` (Linux) |
+| `check:attw` | Run `@arethetypeswrong/cli` to validate ESM and type resolution. | `ci` (Linux) |
+| `check:doc-links` | Check relative Markdown links and heading anchors across root docs and `docs/`. | `links` workflow (docs PRs/weekly) & `npm test` |
+| `docs:api` | Build the TypeDoc API reference into `docs/generated/` (git-ignored); fails on a new undocumented export. | local only |
+| `test:smoke` | Run post-build ESM smoke test importing `./dist/index.js`. | `ci` (Linux) |
+| `bench` | Run the decode-path microbenchmark. | No (local only) |
+| `bench:compare` | Compare current benchmark timings against the committed baseline. | `ci` (Linux) & `bench` job (informational) |
+| `bench:rebaseline` | Update the committed benchmark baseline file. | No (local only) |
+| `bench:preflight` | Benchmark pre-flight encoding overhead. | No (local only) |
+| `inspect` | Inspect a deployed Phase 2 guard and token instance on testnet. | No (local only) |
+| `deploy:phase2` | Provision a fresh Phase 2 guard and SAC token instance on testnet and write `.env.phase2`. | No (local only) |
+| `sync:fixtures` | Sync `tests/fixtures/contract-fixtures.json` with the contracts event vocabulary. | No (local only) |
+| `vendor:refresh` | Refresh hash-pinned vendored artifacts in `tests/fixtures/vendor/`. | No (local only) |
+| `vendor:drift` | Check vendored fixtures for drift against upstream pinned commits. | `fixture-drift` workflow (via `check-fixture-drift.ts`) |
+| `capture:rpc-fixtures` | Capture real Soroban RPC payloads into `tests/fixtures/rpc/`. | No (local only) |
+| `check:secrets` | Scan the repository for accidentally committed secrets or key patterns. | No (local only) |
 
 ### Documentation code blocks
 
@@ -239,6 +353,11 @@ Blocks that are intentionally fragments of a larger example opt out **visibly**:
 
 Prefer making the block compile; mark only what genuinely cannot stand alone,
 and give the marker a reason.
+
+In addition, `tests/unit/quickstart-snippet.test.ts` checks every `ts` / `typescript`
+/ `js` / `javascript` code block in `README.md` against the current non-deprecated
+public export surface (`src/index.ts` and `src/fs.ts`), failing with `README.md:<line>`
+if a snippet teaches an unknown or deprecated SDK export name.
 
 ## TypeScript strictness ratchet
 
@@ -263,6 +382,7 @@ Contributors use diverse operating systems and editors. To prevent cross-platfor
 
 - `.editorconfig` establishes baseline editor formatting: 2-space indentation, UTF-8 character encoding, LF line endings, and trimmed trailing whitespace. Note the hierarchy: the project formatter/linter is authoritative; `.editorconfig` assists editors only.
 - `.gitattributes` normalizes text line endings to LF on checkout and commit (`* text=auto eol=lf`), preventing Windows CRLF churn.
+- `.vscode/extensions.json` and `.vscode/settings.json` provide optional VS Code recommendations (Prettier, ESLint, EditorConfig, format-on-save using `.prettierrc.json`, and the workspace TypeScript SDK). They are a convenience only, not a requirement, and do not override CI behaviour.
 
 ## Test tiers and fixtures
 

@@ -22,6 +22,7 @@
  *   implement — cannot change an outcome, break a pipeline stage, or surface as
  *   an error. Observability is advisory, the same way `onStep` and `onGap` are.
  */
+import { redactUrlCredentials } from "./errors.ts";
 
 /**
  * Structured detail attached to a log line, e.g. the retry index or the ledger
@@ -34,8 +35,16 @@
  */
 export type GuardLogMeta = Record<string, unknown>;
 
-const SENSITIVE_META_KEY =
-  /(?:private|secret|signer|signature|raw|diagnostic|payload|argument|args)/i;
+/**
+ * The single key policy for logger metadata redaction.
+ *
+ * Matching is case-insensitive and applies at every depth, so `apiKey`,
+ * `API_KEY` and `nested.Api-Key` are all removed. `token` covers bearer/API
+ * tokens; `pass*` covers password/passphrase/passwd; `credential` and
+ * `authorization` cover headers and credential blobs.
+ */
+export const SENSITIVE_LOG_META_KEY =
+  /(?:private|secret|signer|signature|raw|diagnostic|payload|argument|args|password|passphrase|passwd|credential|authorization|token|api[_-]?key|access[_-]?key|seed|mnemonic)/i;
 
 /**
  * Copy logger metadata while removing fields that are unsafe to forward by
@@ -48,34 +57,51 @@ export function redactLogMeta(meta: GuardLogMeta | undefined): GuardLogMeta | un
 }
 
 function sanitizeLogValue(value: unknown, seen: WeakSet<object>, depth: number): unknown {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return value;
-  }
+  if (value === null) return value;
+  if (typeof value === "string") return redactUrlCredentials(value);
+  if (typeof value === "number" || typeof value === "boolean") return value;
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "function") return undefined;
   if (depth >= 8) return "[redacted: metadata depth limit]";
   if (value instanceof Uint8Array) return "[redacted: binary payload]";
-  if (value instanceof Error) return { name: value.name, message: value.message };
   if (typeof value !== "object") return String(value);
   if (seen.has(value)) return "[redacted: circular metadata]";
   seen.add(value);
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => sanitizeLogValue(item, seen, depth + 1))
-      .filter((item): item is unknown => item !== undefined);
+  try {
+    if (value instanceof Error) {
+      const copy: Record<string, unknown> = {
+        name: value.name,
+        message: redactUrlCredentials(value.message),
+      };
+      const cause = (value as { cause?: unknown }).cause;
+      if (cause !== undefined) {
+        copy.cause = sanitizeLogValue(cause, seen, depth + 1);
+      }
+      for (const [key, item] of Object.entries(value as unknown as Record<string, unknown>)) {
+        if (key === "name" || key === "message" || key === "stack" || key === "cause") continue;
+        if (SENSITIVE_LOG_META_KEY.test(key)) continue;
+        const safe = sanitizeLogValue(item, seen, depth + 1);
+        if (safe !== undefined) copy[key] = safe;
+      }
+      return copy;
+    }
+    if (Array.isArray(value)) {
+      return value
+        .map((item) => sanitizeLogValue(item, seen, depth + 1))
+        .filter((item): item is unknown => item !== undefined);
+    }
+    const copy: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_LOG_META_KEY.test(key)) continue;
+      const safe = sanitizeLogValue(item, seen, depth + 1);
+      if (safe !== undefined) copy[key] = safe;
+    }
+    return copy;
+  } finally {
+    // Track only ancestors, so a shared non-cyclic object is copied at each
+    // reference while a true cycle still gets the marker instead of recursing.
+    seen.delete(value);
   }
-  const copy: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_META_KEY.test(key)) continue;
-    const safe = sanitizeLogValue(item, seen, depth + 1);
-    if (safe !== undefined) copy[key] = safe;
-  }
-  return copy;
 }
 
 /**
@@ -146,7 +172,7 @@ function bindLevel(
   if (typeof sink !== "function") return noop;
   return (message: string, meta?: GuardLogMeta): void => {
     try {
-      sink.call(input, message, redactLogMeta(meta));
+      sink.call(input, redactUrlCredentials(message), redactLogMeta(meta));
     } catch {
       /* advisory only: a broken sink must not decide whether a transaction runs */
     }

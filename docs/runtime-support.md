@@ -24,6 +24,8 @@ names the fixture that proves it and the CI step that runs that fixture.
 
 ## What each row means
 
+To see what the export map resolves to locally, run `npm run build && npm run exports:print`. It prints each subpath, its targets and whether each target exists, and exits non-zero if any are missing. It is a local aid; the CI-executed gate for the export map is `npm run test:exports`.
+
 **Node 24+, ESM only.** `package.json` declares `"type": "module"`,
 `"engines": { "node": ">=24" }`, and a single root export with `types` and
 `import` conditions. The published `main` is ESM. This is the one runtime the

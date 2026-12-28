@@ -14,16 +14,21 @@
  *       action handler is never scheduled or executed.
  *  5. Undetermined handling note (fails closed by returning `false`).
  */
-import { Address, Keypair, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Keypair, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
 import {
   PreFlightInterceptor,
   createGuardValidator,
+  fetchGuardPolicyAndWindow,
   guardAction,
+  policyHash,
+  policyToScVal,
+  readGuardStatus,
   unsafeContractAddress,
   unsafeAccountAddress,
   type ContractCall,
   type ElizaActionLike,
   type GuardBlockedInfo,
+  type PolicyConfig,
 } from "../src/index.ts";
 
 export const EXAMPLE_GUARD = unsafeContractAddress(
@@ -198,6 +203,157 @@ export async function runElizaOSExample(serverOverride?: rpc.Server) {
     blockedVerdict,
     blockedDecisions,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*         Optional ElizaOS provider example: guard policy status (#660)      */
+/* -------------------------------------------------------------------------- */
+
+/** A small, address-free snapshot an agent may include in its context. */
+export interface ElizaPolicyStatus {
+  hasPolicy: boolean;
+  paused: boolean;
+  accountFrozen: boolean;
+  heartbeatExpired: boolean;
+  /** Content fingerprint of the installed policy, or `null` when none is installed. */
+  policyFingerprint: string | null;
+}
+
+/** Minimal structural provider shape an ElizaOS runtime consumes. */
+export interface ElizaProviderLike {
+  name: string;
+  description: string;
+  get: (
+    runtime: unknown,
+    message: unknown,
+    state?: unknown,
+  ) => Promise<{ text: string; values: Record<string, string> }>;
+}
+
+/**
+ * Read pause state and policy fingerprint through documented public APIs only.
+ *
+ * `readGuardStatus()` reports account state and `fetchGuardPolicyAndWindow()`
+ * reads the installed policy; `policyHash()` turns it into a fingerprint. No
+ * address and no policy field is copied into the result.
+ */
+export async function getElizaPolicyStatus(params: {
+  server: rpc.Server;
+  guard: string;
+  source: string;
+  networkPassphrase?: string;
+}): Promise<ElizaPolicyStatus> {
+  const [status, policyRead] = await Promise.all([
+    readGuardStatus({
+      server: params.server,
+      guard: params.guard,
+      source: params.source,
+      ...(params.networkPassphrase !== undefined
+        ? { networkPassphrase: params.networkPassphrase }
+        : {}),
+    }),
+    fetchGuardPolicyAndWindow(params.server, params.guard),
+  ]);
+  return {
+    hasPolicy: status.has_policy && policyRead.policy !== null,
+    paused: policyRead.policy?.paused ?? false,
+    accountFrozen: status.admin_frozen,
+    heartbeatExpired: status.heartbeat_expired,
+    policyFingerprint: policyRead.policy ? policyHash(policyRead.policy) : null,
+  };
+}
+
+/** Render the address-free status snapshot as one context line. */
+export function formatPolicyStatusContext(status: ElizaPolicyStatus): string {
+  return (
+    `Guard policy status: paused=${String(status.paused)}, ` +
+    `accountFrozen=${String(status.accountFrozen)}, ` +
+    `heartbeatExpired=${String(status.heartbeatExpired)}, ` +
+    `policyFingerprint=${status.policyFingerprint ?? "none"}`
+  );
+}
+
+/**
+ * Build an ElizaOS provider that reports the current pause state and policy
+ * fingerprint before an action runs. The provider never exposes addresses or
+ * full policy contents in the agent context.
+ */
+export function createPolicyStatusProvider(params: {
+  server: rpc.Server;
+  guard: string;
+  source: string;
+  networkPassphrase?: string;
+}): ElizaProviderLike {
+  return {
+    name: "STELLAR_GUARD_POLICY_STATUS",
+    description: "Reports whether the guard policy is paused and its content fingerprint.",
+    get: async () => {
+      const status = await getElizaPolicyStatus(params);
+      return {
+        text: formatPolicyStatusContext(status),
+        values: {
+          hasPolicy: String(status.hasPolicy),
+          paused: String(status.paused),
+          accountFrozen: String(status.accountFrozen),
+          heartbeatExpired: String(status.heartbeatExpired),
+          policyFingerprint: status.policyFingerprint ?? "none",
+        },
+      };
+    },
+  };
+}
+
+/** Mock RPC server that serves a paused policy and account status for the provider example. */
+export function createMockProviderRpcServer() {
+  const policy: PolicyConfig = {
+    per_tx_cap: 1000n,
+    window_secs: 60n,
+    window_cap: 150n,
+    assets: [EXAMPLE_TOKEN],
+    protocols: [],
+    recipients: [ALLOWED_RECIPIENT],
+    allow_any_recipient: false,
+    active_from: 0n,
+    active_until: 0n,
+    paused: true,
+    dms_grace_secs: 0n,
+  };
+  const status = {
+    has_policy: true,
+    admin_frozen: false,
+    heartbeat_expired: false,
+    last_heartbeat: 1_700_000_000n,
+    now: 1_700_000_005n,
+  };
+  const policyEntry = {
+    key: {
+      contractData: { key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Policy")]) },
+    },
+    val: { contractData: { val: policyToScVal(policy) } },
+  };
+  const windowEntry = {
+    key: {
+      contractData: { key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Window")]) },
+    },
+    val: { contractData: { val: xdr.ScVal.scvVoid() } },
+  };
+  return {
+    getAccount: async () => new Account(Keypair.random().publicKey(), "1"),
+    simulateTransaction: async () => ({ result: { retval: nativeToScVal(status) }, events: [] }),
+    getLedgerEntries: async () => ({ entries: [policyEntry, windowEntry] }),
+  } as unknown as rpc.Server;
+}
+
+/** Run the optional provider example against the mock RPC server. */
+export async function runElizaOSProviderExample(serverOverride?: rpc.Server) {
+  const server = serverOverride ?? createMockProviderRpcServer();
+  const provider = createPolicyStatusProvider({
+    server,
+    guard: EXAMPLE_GUARD,
+    source: Keypair.random().publicKey(),
+    networkPassphrase: "Test SDF Network ; September 2015",
+  });
+  return await provider.get({}, {});
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

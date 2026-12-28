@@ -32,7 +32,7 @@
  * `docs/event-schema.md` and implemented by `guardEventId` below.
  */
 import { rpc, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
-import { GuardError } from "./errors.ts";
+import { GuardError, redactedErrorMessage, sanitizeSurfacedError } from "./errors.ts";
 import { isGuardReason } from "./reasons.ts";
 import {
   GUARD_AUTH_RESULTS,
@@ -2654,11 +2654,23 @@ export class GuardTelemetryListener {
     if (!params.cursor && params.startLedger === undefined) {
       // Default to the current head: replaying a year of history by accident is
       // a mean surprise, and callers that want history pass `startLedger`.
-      const latest = await this.config.server.getLatestLedger();
-      (request as { startLedger: number }).startLedger = latest.sequence;
+      try {
+        const latest = await this.config.server.getLatestLedger();
+        (request as { startLedger: number }).startLedger = latest.sequence;
+      } catch (error) {
+        throw sanitizeSurfacedError(error);
+      }
     }
 
-    const response = await this.config.server.getEvents(request);
+    let response: rpc.Api.GetEventsResponse;
+    try {
+      response = await this.config.server.getEvents(request);
+    } catch (error) {
+      // The RPC error can carry the endpoint URL (with credentials in its
+      // userinfo or query) on its message or Axios config; scrub before it
+      // reaches the caller, onStreamError, getLastError or a log line.
+      throw sanitizeSurfacedError(error);
+    }
     const events: GuardEvent[] = [];
     // Kept rather than merely skipped: an event this listener cannot interpret
     // is a coverage fact a host may need to see. Counting it is the only way to
@@ -2939,7 +2951,7 @@ export class GuardTelemetryListener {
             return;
           }
           this.recordFailedPoll();
-          let terminal: unknown = error;
+          let terminal: unknown = sanitizeSurfacedError(error);
           let attempts = 0;
           let recovered = false;
           while (attempts < retry.maxRetries) {
@@ -2954,13 +2966,13 @@ export class GuardTelemetryListener {
               break;
             } catch (retryError) {
               if (signal?.aborted) return;
-              terminal = retryError;
+              terminal = sanitizeSurfacedError(retryError);
               this.recordFailedPoll();
             }
           }
           if (!recovered) {
             this.logger.warn(
-              `telemetry startup latest ledger resolution failed: ${terminal instanceof Error ? terminal.message : String(terminal)}`,
+              `telemetry startup latest ledger resolution failed: ${redactedErrorMessage(terminal)}`,
               { guard: this.config.guard },
             );
             this.lastError = terminal;
@@ -3009,7 +3021,7 @@ export class GuardTelemetryListener {
         // asked for it); without a callback the error is retrievable via
         // `getLastError()`. The envelope is the resolved retry policy
         // (issue #285); its defaults are the historical five retries.
-        let terminal: unknown = error;
+        let terminal: unknown = sanitizeSurfacedError(error);
         let recovered: PollResult | null = null;
         while (attempts < retry.maxRetries) {
           attempts += 1;
@@ -3031,15 +3043,14 @@ export class GuardTelemetryListener {
             break;
           } catch (retryError) {
             if (signal?.aborted) return;
-            terminal = retryError;
+            terminal = sanitizeSurfacedError(retryError);
             this.recordFailedPoll();
           }
         }
         if (recovered === null) {
-          this.logger.warn(
-            `telemetry poll failed: ${terminal instanceof Error ? terminal.message : String(terminal)}`,
-            { guard: this.config.guard },
-          );
+          this.logger.warn(`telemetry poll failed: ${redactedErrorMessage(terminal)}`, {
+            guard: this.config.guard,
+          });
           this.lastError = terminal;
           this.lastErrorAt = this.nowIso();
           this.healthState = "failed";

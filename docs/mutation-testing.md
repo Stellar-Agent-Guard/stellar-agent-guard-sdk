@@ -41,6 +41,24 @@ break score and the workflow never reddens CI. Re-measure and update
 targets, mutators, sample seed/size, selected tests or Node major version
 change. Never lower the recorded score to hide a regression.
 
+## Telemetry decoder target
+
+`src/events.ts` (the event/telemetry decoder) is also a mutation target, exercised by
+`tests/unit/events.test.ts` and `tests/unit/telemetry.test.ts`. Its sampled score is
+tracked separately in the `eventsTarget` entry of the baseline so the headline score
+above stays comparable: `npm run test:mutation -- --file=events --limit=11` on
+2026-12-26 sampled all 11 candidate mutants (seed 489) and killed 9 (**81.8%**).
+
+Known surviving mutants, recorded rather than hidden:
+
+- `src/events.ts:106` `>` → `>=` on `rawReason.length > 0`. The value is already
+  guarded by a truthiness check, so this is most likely an equivalent mutant.
+- `src/events.ts:226` `false` → `true` in the topics-stage decode failure: the `ok`
+  flag of that failure result is not asserted by the current tests.
+
+The workflow keeps its existing `timeout-minutes: 45` cap; the added target adds
+eleven candidate mutants to the pool and no new job.
+
 ## Run locally
 
 ```bash

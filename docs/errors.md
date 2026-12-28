@@ -22,20 +22,41 @@ structured logger needs no custom replacer:
 
 ```ts no-check: fragment expects error from the surrounding example
 JSON.stringify(error);
-// {"name":"PolicyValidationError","message":"…","path":"p.json","failures":[…]}
+// {"name":"PolicyValidationError","message":"…","docsUrl":"https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/blob/main/docs/errors.md#policyvalidationerror","path":"p.json","failures":[…]}
 ```
 
-The result carries `name`, `message`, every class-specific field and a
-summarized `cause` (`{ name, message, code? }` for an `Error`, `{ type }` for a
-non-error object — never a full request object or stack). Bigints become decimal
-strings so `JSON.stringify` cannot throw. Diagnostic events, XDR envelopes,
-signatures and raw payloads are omitted at every depth, including nested fields
-such as `BroadcastError.failure.resultXdr`.
+The result carries `name`, `message`, `retryable`, every class-specific field
+and a summarized `cause` (`{ name, message, code? }` for an `Error`, `{ type }`
+for a non-error object — never a full request object or stack). Bigints become
+decimal strings so `JSON.stringify` cannot throw. Diagnostic events, XDR
+envelopes, signatures and raw payloads are omitted at every depth, including
+nested fields such as `BroadcastError.failure.resultXdr`. Up to three nested
+cause levels are kept; a cyclic cause becomes the marker `"[circular]"` instead
+of recursing, and a non-Error cause such as a string stays a string.
+
+`retryable` is a boolean computed from `isRetryable()` at serialization time,
+so a queue consumer can read it without importing the SDK. It describes the
+error class only — it does not prove the operation is safe to retry (a
+`BroadcastError` may already be on the network). Use `isRetryable(error)` on a
+live error as the authoritative check.
 
 For blocked verdicts, see the [reason messages](../README.md#reason-messages-issue-96)
 and [troubleshooting](troubleshooting.md#error-classes). For policy rule IDs,
 see the [policy rules table](api/policy-schema.md#schema-enforced-vs-code-enforced-rules);
 for policy field paths, see [policy JSON error paths](api/policy-json.md#error-paths).
+
+## Checking an error with `isGuardError()`
+
+`isGuardError(value)` returns true for every exported SDK error class and false
+for lookalike plain objects. It checks a shared `Symbol.for` brand on the SDK
+error prototypes, so it also works across duplicated package copies and realms
+where `value instanceof GuardError` fails. It never throws for `null`,
+primitives or proxies, and it narrows the value to `GuardError`.
+
+Prefer `isGuardError(value)` over `value instanceof GuardError` when an error
+may come from another copy of the package, another realm (worker, vm, iframe),
+or a value passed in as `unknown`. Keep `instanceof` when both sides are known
+to use the same module instance and you want the concrete subclass check.
 
 ## Which error should I catch?
 
@@ -44,7 +65,7 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
   caller; do not retry unchanged.
 - **Policy file problem?** `PolicyFileReadError` (filesystem), then
   `PolicyValidationError` (SPEC rule failures), then `PolicyDecodeError`
-  (wire-shape failures). The `path`/`code`/`failures` fields distinguish them.
+  (wire-shape failures). The `path`/`code`/`reason`/`failures` fields distinguish them.
 - **Guard refused the call?** `GuardBlockedError`. Read `reason` and use
   `explainReason(reason)`; this is a decision, not a transport failure.
 - **Guard could not decide?** `GuardUndeterminedError` (aliased as
@@ -54,9 +75,65 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
   `InvokeRetryError`, `FeeCapExceededError`. Inspect `address`,
   `transactionHash`, `retry` and the fee fields before deciding whether to retry.
 - **Heartbeat problem?** `HeartbeatBlockedError`, `HeartbeatDryRunError`,
-  `HeartbeatIntervalError`. These are reported through the heartbeat callback.
+  `HeartbeatIntervalError`, `HeartbeatStateStoreError`. These are reported
+  through the heartbeat callback or warning channel.
 - **Adapter or telemetry setup problem?** `AdapterMappingError`,
   `AdapterConfigError`, `ConcurrentTelemetryStreamError`.
+
+## Broadcast failure result codes
+
+A failed broadcast carries a transaction result code and, for a contract
+failure, an operation code in `BroadcastError.failure.resultCode` (for example
+`result=txInsufficientFee` or `invokeHostFunctionResult=trap`). The SDK checks
+the failure in this order: a guard refusal in the diagnostic events, then
+minimum fee, then stale-ledger resource limit, then sequence number. Use the
+predicates below to get the same classification in your own code.
+
+The code-level API is `isRetryable(error)` and `isFailClosed(error)` (exported
+from the package root). `isRetryable()` returns `true` for a `BroadcastError` or
+`InvokeRetryError` only when `retry.terminalFailure` (or `retryable`) is one of
+the retry classes in this table. `isFailClosed()` is `false` for every
+`BroadcastError`, including unclassified ones, because a failed broadcast is an
+`error` outcome rather than an approval: branch on `outcome.kind` and
+`failure.resultCode`, and never resubmit without checking `transactionHash`.
+
+| Result code or message pattern | Classifier | Retry class | Disposition |
+| --- | --- | --- | --- |
+| `result=txInsufficientFee`, `txInsufficientFee`, `tx_insufficient_fee`, `tx too cheap`, `tx_too_cheap`, `minimum fee` | `isMinimumFeeBroadcastFailure()` | `min_fee` | **Retryable** — `invoke()` re-prices and retries within its budget; after exhaustion `isRetryable()` is `true` when `retry.terminalFailure === "min_fee"`. |
+| `scecExceededLimit`, `exceeds amount specified`, `insufficient_refundable_fee`, `insufficient refundable fee` | `isStaleLedgerResourceFailure()` | `stale_ledger_resource_limit` | **Retryable** — the write size used a stale ledger snapshot; `invoke()` re-simulates and retries. |
+| `tx_bad_seq`, `bad_seq`, `sequence number too low`, `sequence mismatch` | `isSequenceNumberFailure()` | `sequence_number_collision` | **Retryable** — another broadcaster used the sequence; `invoke()` refreshes it and retries. |
+| `event_auth_checked` blocked diagnostic (any result code) | `reasonFromDiagnosticEvents()` | none | **Guard refused** — the outcome is `kind: "blocked"` with `charged: true`; `isRetryable()` is `false`. Fix the policy, call or account state. |
+| Any other code (unclassified, for example `result=txFailed` or `invokeHostFunctionResult=trap` with no blocked diagnostic) | none | none | **Fail-closed** — the outcome is `kind: "error"` with `BroadcastError`, never retried; inspect `failure`, `diagnosticEvents` and `transactionHash`. |
+
+## Error codes
+
+The frozen `GUARD_ERROR_CODES` tuple is exported from the package root and
+types `GuardErrorCode`. Every fixed string `code` or `kind` on an SDK error is a
+member, and this table is checked against the tuple in
+`tests/unit/errors.test.ts`.
+
+| Code | Used by | Meaning |
+| --- | --- | --- |
+| `signer_timeout` | `SignerTimeoutError.code` | The agent signer did not produce a signature within its bound. |
+| `fee_cap_exceeded` | `FeeCapExceededError.code` | The simulated fee would exceed the caller's `maxFeeCap`. |
+| `rate_limited` | `RateLimitedError.kind` | The RPC kept answering HTTP 429 after bounded retries. |
+| `telemetry.concurrent_stream` | `ConcurrentTelemetryStreamError.code` | A second telemetry stream was started on a listener that already has one. |
+| `timeout` | `RpcTimeoutError.kind` | An RPC call was aborted or exceeded its timeout. |
+| `dry_run` | `HeartbeatDryRunError.kind` | A heartbeat ran as a dry run and was never submitted. |
+| `error` | `BroadcastError.kind`, `InvokeRetryError.kind` | A result-oriented failure outcome. |
+| `EHEARTBEATSTATE` | `HeartbeatStateStoreError.code` | A file-backed heartbeat state file is corrupt or has an unsupported version. |
+
+`PolicyFileReadError.code` is the platform errno string (`ENOENT`, `EACCES`,
+`EISDIR`, `EFBIG`) or `null`, not an SDK error code.
+
+## User-facing messages
+
+`toUserMessage(error)` returns `{ message, nextStep, originalMessage }`: one
+short sentence and one next step for an agent's end user, plus the original
+technical message for logs and support. The reason text comes from the same
+mapping as `explainReason()` (`reasonMessagesEn`). The user-facing fields never
+include addresses, hashes or stack traces, and unknown errors fall back to a
+generic sentence. See [troubleshooting](troubleshooting.md#error-classes).
 
 ## Error classes
 
@@ -100,7 +177,7 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
 
 | Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
 | --- | --- | --- | --- | --- | --- |
-| `RateLimitedError` | Pre-flight simulation | The RPC returned HTTP 429 after bounded retries. Fields: `kind = "rate_limited"`, `retryAfterMs`, `attempts`, `stage`; extends `SimulationError`. | Yes | Yes — verdict cause is `rate_limited` | Wait `retryAfterMs`, then lower `maxConcurrentSimulations` or raise the RPC limit. |
+| `RateLimitedError` | Pre-flight simulation | The RPC returned HTTP 429 after bounded retries. Fields: `kind = "rate_limited"`, `retryAfterMs` (`null` when the `Retry-After` header is absent or malformed, so the delay is unspecified), `attempts`, `stage`; extends `SimulationError`. | Yes | Yes — verdict cause is `rate_limited` | Wait `retryAfterMs`, then lower `maxConcurrentSimulations` or raise the RPC limit. |
 
 ### `SigningError`
 
@@ -154,7 +231,32 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
 
 | Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
 | --- | --- | --- | --- | --- | --- |
-| `PolicyFileReadError` | Filesystem read | A policy file could not be read. Fields: `path`, `code` (`ENOENT`, `EACCES`, `EISDIR`, or `null`), `cause`. | No | N/A — parsing never starts | Check the path and permissions; branch on `code`, not the message. |
+| `PolicyFileReadError` | Filesystem read | A policy file or cursor store could not be read. Fields: `path`, `code` (the raw errno, for example `ENOENT` or `ERROR_ACCESS_DENIED`, or `null`), `reason` (stable portable kind: `not_found`, `permission_denied`, `is_directory`, `invalid_json`, `io_error`), `cause`. The message names the path, never the file contents. | No | N/A — parsing never starts or corrupt cursor data is rejected | Branch on `reason`, not on `code` or the message. |
+
+#### `PolicyFileReadError` reasons
+
+`reason` is the portable classification; `code` keeps the raw runtime value,
+which differs between POSIX (`EACCES`, `EPERM`) and Windows
+(`ERROR_ACCESS_DENIED`, `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`,
+`ERROR_PRIVILEGE_NOT_HELD`, `ERROR_DIRECTORY`).
+
+| `reason` | Errno codes | Meaning | Remedy |
+| --- | --- | --- | --- |
+| `not_found` | `ENOENT`, `ENOTDIR`, `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND` | The path does not exist or a parent component is not a directory. | Fix the path, or check that the file was deployed. |
+| `permission_denied` | `EACCES`, `EPERM`, `ERROR_ACCESS_DENIED`, `ERROR_PRIVILEGE_NOT_HELD` | The process may not read the file or traverse the directory. | Fix ownership or mode (`chmod`), or run as a user with read access. |
+| `is_directory` | `EISDIR`, `ERROR_DIRECTORY` | The path names a directory, not a JSON file. | Point the call at a file path inside the directory. |
+| `invalid_json` | `EJSONPARSE` | A `JsonFileCursorStore` file is not valid cursor JSON (or holds a non-string value). | Delete the cursor file to start over, or pass `recoverCorrupt: true` to the store. |
+| `io_error` | any other code, or `null` | Another filesystem failure, or the runtime reported no code. | Inspect `cause` and `code`; check disk and filesystem health. |
+
+Invalid JSON in a **policy** file is reported as `PolicyDecodeError` (with a
+`path` into the JSON), not as `PolicyFileReadError`; only the durable cursor
+store uses `PolicyFileReadError` with `reason: "invalid_json"`.
+
+### `PolicyFileTooLargeError`
+
+| Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
+| --- | --- | --- | --- | --- | --- |
+| `PolicyFileTooLargeError` | Filesystem read | A policy file exceeded the configured byte cap before its contents were read. Fields: `path`, `code = "EFBIG"`, `size`, `maxBytes`, `cause`; extends `PolicyFileReadError`. | No | N/A — parsing never starts | Use a smaller policy file, or pass a larger `maxBytes` (default 1 MiB) to `loadPolicyFromFile()`. |
 
 ### `PolicyValidationError`
 
@@ -209,6 +311,12 @@ for policy field paths, see [policy JSON error paths](api/policy-json.md#error-p
 | Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
 | --- | --- | --- | --- | --- | --- |
 | `HeartbeatIntervalError` | Heartbeat setup | The interval is too long for the configured grace period; extends `Error`, not `GuardError`. Fields: `intervalMs`, `graceSecs`, `maxIntervalMs`. | No | N/A — the heartbeat never starts | Set `intervalMs` to at most `maxIntervalMs` (`graceSecs / 3`). |
+
+### `HeartbeatStateStoreError`
+
+| Class | Typical stage | Meaning | Retryable | Fail-closed | First fix |
+| --- | --- | --- | --- | --- | --- |
+| `HeartbeatStateStoreError` | Heartbeat state persistence | A file-backed heartbeat state store could not be read or decoded. Fields: `path`, `code` (`EHEARTBEATSTATE` for corrupt content or an unsupported version, or a filesystem errno), `cause`. | No | N/A — the scheduler warns and continues without the checkpoint | Check the state file and permissions; delete a corrupt file or pass `recoverCorrupt: true` to start over. |
 
 ### `ConcurrentTelemetryStreamError`
 

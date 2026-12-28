@@ -13,14 +13,26 @@ export interface SpawnFileResult {
   stderr: string;
 }
 
+export interface SpawnFileOptions {
+  env?: NodeJS.ProcessEnv;
+  /**
+   * Explicit opt-out from the unit suite's offline guard (issue #695) for this
+   * child process only. The guard reads `GUARD_OFFLINE_ALLOW=1`; the name is
+   * kept here so a reviewer can grep for every deliberate exception.
+   */
+  allowNetwork?: boolean;
+}
+
 export function spawnFile(
   command: string,
   args: readonly string[],
-  options: { env?: NodeJS.ProcessEnv } = {},
+  options: SpawnFileOptions = {},
 ): Promise<SpawnFileResult> {
   return new Promise((resolvePromise, reject) => {
+    const env = { ...(options.env ?? process.env) };
+    if (options.allowNetwork) env["GUARD_OFFLINE_ALLOW"] = "1";
     const child = spawn(command, [...args], {
-      env: options.env ?? process.env,
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

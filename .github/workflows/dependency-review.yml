@@ -34,6 +34,12 @@ name: dependency-review
 on:
   pull_request:
 
+# Issue #694: only the newest run for a PR matters; a superseded advisory scan
+# reports stale results, so cancel it.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 permissions:
   contents: read
   # Required to read the PR's changed files and the dependency graph.

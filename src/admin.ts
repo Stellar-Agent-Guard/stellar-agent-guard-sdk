@@ -607,14 +607,22 @@ export async function previewSetPolicy(params: PreviewSetPolicyParams): Promise<
   try {
     current = (await fetchGuardPolicyAndWindow(params.server, params.guard)).policy;
   } catch (error) {
-    failures.push(previewFailure("preview", "current_policy_unreadable", "policy", error));
+    failures.push(
+      previewFailure(
+        "preview",
+        "current_policy_unreadable",
+        "policy",
+        "current policy read",
+        error,
+      ),
+    );
   }
 
   let hash = "";
   try {
     hash = policyHash(params.policy);
   } catch (error) {
-    failures.push(previewFailure("preview", "policy_not_hashable", "policy", error));
+    failures.push(previewFailure("preview", "policy_not_hashable", "policy", "policy hash", error));
   }
 
   const sdkFailures = validateGuardPolicy(params.policy, { guardAddress: params.guard });
@@ -639,7 +647,9 @@ export async function previewSetPolicy(params: PreviewSetPolicyParams): Promise<
         failures.push({
           path: "policy",
           rule: result.rule ?? "contract_rejected",
-          message: result.message ?? "the guard contract rejected the policy",
+          message: `contract validation failed: ${
+            result.message ?? "the guard contract rejected the policy"
+          }`,
           source: "contract",
         });
       }
@@ -654,7 +664,7 @@ export async function previewSetPolicy(params: PreviewSetPolicyParams): Promise<
   try {
     diff = policyDiff(current ?? EMPTY_POLICY, params.policy);
   } catch (error) {
-    failures.push(previewFailure("preview", "policy_not_diffable", "policy", error));
+    failures.push(previewFailure("preview", "policy_not_diffable", "policy", "policy diff", error));
   }
 
   return {
@@ -670,20 +680,27 @@ function normalizeFailure(
   source: PolicyPreviewFailureSource,
   failure: PolicyFailure | PolicyEncodingFailure,
 ): PolicyPreviewFailure {
-  return { source, path: failure.path, rule: failure.rule, message: failure.message };
+  return {
+    source,
+    path: failure.path,
+    rule: failure.rule,
+    message: `${source} validation failed: ${failure.message}`,
+  };
 }
 
 function previewFailure(
   source: PolicyPreviewFailureSource,
   rule: string,
   path: string,
+  stage: string,
   error: unknown,
 ): PolicyPreviewFailure {
+  const detail = error instanceof Error ? error.message : String(error);
   return {
     source,
     path,
     rule,
-    message: error instanceof Error ? error.message : String(error),
+    message: `preview ${stage} failed: ${detail}`,
   };
 }
 
