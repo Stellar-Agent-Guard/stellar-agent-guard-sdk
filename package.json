@@ -115,7 +115,7 @@
     "check:workflows": "node --import tsx scripts/check-workflow-hygiene.ts"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^17.3.0"
+    "@stellar/stellar-sdk": "^17.5.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
