@@ -1,5 +1,11 @@
 {
-  "_comment": "Excludes for scripts/check-doc-links.ts (issue #140). Each entry is a regular expression matched against the raw link target, with the reason it is excluded. Keep this list short: an exclude is a known-broken or unverifiable link, not a way to silence a typo. Remove an entry as soon as its reason no longer holds.",
+  "_comment": "Configuration for scripts/check-doc-links.ts (issues #140 and #701). The checker scans root Markdown files and docs/**/*.md. External URLs in that subset are probed by the scheduled sweep; GitHub URLs for the repositories below must use organizationOwner on every run, including pull requests. Excludes are regular expressions matched against raw link targets, each with a reason; keep them narrow and remove them when their reason no longer holds.",
+  "organizationOwner": "Stellar-Agent-Guard",
+  "organizationRepositories": [
+    "stellar-agent-guard-sdk",
+    "stellar-agent-guard-contracts",
+    "stellar-agent-guard-dashboard"
+  ],
   "ignore": [
     {
       "pattern": "^design-principles\\.md(#.*)?$",

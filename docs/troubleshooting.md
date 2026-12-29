@@ -127,12 +127,14 @@ policy blocks, which are always `false`.
 | `PolicyDecodeError` | No | No | Bad policy bytes. |
 | `PolicyEncodeError` | No | No | Bad policy draft. |
 | `PolicyFileReadError` | No | No | Filesystem path or permissions. |
+| `PolicyFileTooLargeError` | No | No | Policy file size cap; parsing never starts. |
 | `PolicyValidationError` | No | No | Policy semantics. |
 | `AdapterMappingError` | No | No | Application mapper bug. |
 | `AdapterConfigError` | No | No | Adapter configuration bug. |
 | `HeartbeatBlockedError` | No | No | Policy decision. |
 | `HeartbeatDryRunError` | No | No | Dry run reached no decision. |
 | `HeartbeatIntervalError` | No | No | Unsafe interval configuration. |
+| `HeartbeatStateStoreError` | No | No | Corrupt or unreadable state file. |
 | `ConcurrentTelemetryStreamError` | No | No | Listener state conflict. |
 
 ### `GuardError`
@@ -365,15 +367,29 @@ policy blocks, which are always `false`.
 
 ### `PolicyFileReadError`
 
-- **Extends:** `GuardError`. Raised by `loadPolicyFromFile()` from `stellar-agent-guard-sdk/fs`.
-- **Typical messages:** `cannot read policy file '<path>' (<errno>)`.
-- **Stage:** filesystem read, before any parsing.
-- **Retry:** No — fix the path or permissions named by `code` (`ENOENT`, `EACCES`, `EISDIR`, …).
+- **Extends:** `GuardError`. Raised by `loadPolicyFromFile()` and the durable cursor store from `stellar-agent-guard-sdk/fs`.
+- **Typical messages:** `cannot read policy file '<path>' (<errno>)`, `cannot read cursor store '<path>' (<errno>)`, or `cursor store '<path>' is not a valid cursor JSON object; …`.
+- **Stage:** filesystem read, before any parsing, or cursor-store load.
+- **Retry:** No — branch on `reason` (`not_found`, `permission_denied`, `is_directory`, `invalid_json`, `io_error`) and fix the path, permissions or cursor file; see the [reason table](errors.md#policyfilereaderror-reasons).
 - **First diagnostic:**
 
   ```bash
   ls -l "<path>"
   ```
+
+### `PolicyFileTooLargeError`
+
+- **Extends:** `PolicyFileReadError`. Raised by `loadPolicyFromFile()` from `stellar-agent-guard-sdk/fs` after a `stat()` shows the file is larger than `maxBytes` (default 1 MiB).
+- **Typical messages:** `policy file '<path>' is <size> bytes, exceeding the maximum of <maxBytes> bytes`, with `code = "EFBIG"`.
+- **Stage:** filesystem check, before any content is read or parsed.
+- **Retry:** No — the file size does not change on its own; shrink the file or raise the cap.
+- **First diagnostic:**
+
+  ```bash
+  wc -c "<path>"
+  ```
+
+  Compare the size with `error.maxBytes`, then pass a larger `maxBytes` to `loadPolicyFromFile()` or use a smaller policy file.
 
 ### `PolicyValidationError`
 
@@ -450,6 +466,18 @@ policy blocks, which are always `false`.
 
   ```ts no-check: fragment expects error from the surrounding example
   console.error(error.intervalMs, error.graceSecs, error.maxIntervalMs);
+  ```
+
+### `HeartbeatStateStoreError`
+
+- **Extends:** `GuardError`. Defined in [`src/heartbeat.ts`](../src/heartbeat.ts).
+- **Typical messages:** `heartbeat state store '<path>' is corrupt or has an unsupported version; delete it or pass recoverCorrupt: true to start over` or `cannot read heartbeat state store '<path>' (<code>)`.
+- **Stage:** `JsonFileHeartbeatStateStore.load()` / `save()`; `startHeartbeat()` reports the failure through `onWarning` and continues without a checkpoint.
+- **Retry:** No — retrying the same unreadable or corrupt file cannot fix it. Repair permissions, delete the file, or use `recoverCorrupt: true`.
+- **First diagnostic:**
+
+  ```ts no-check: fragment expects error from the surrounding example
+  console.error(error.path, error.code, error.cause);
   ```
 
 ### `ConcurrentTelemetryStreamError`

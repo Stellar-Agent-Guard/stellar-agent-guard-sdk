@@ -696,3 +696,159 @@ describe("library-side output audit", () => {
     );
   });
 });
+
+/**
+ * Issue #690: the redacting logger must treat every sensitive key the same at
+ * any depth and in any casing, traverse Error causes and arrays, and terminate
+ * on cyclic metadata.
+ */
+describe("redaction of nested keys and Error objects (issue #690)", () => {
+  // The sensitive-key policy in one place: every key below (and its case/punctuation
+  // variants) must be redacted everywhere it appears.
+  const SENSITIVE_KEYS = [
+    "privateKey",
+    "apiKey",
+    "token",
+    "secret",
+    "password",
+    "passphrase",
+    "authorization",
+    "credential",
+    "signerOutput",
+    "signature",
+    "rawPayload",
+    "diagnosticEvents",
+    "args",
+    "seed",
+    "mnemonic",
+  ];
+
+  const NESTED_SENSITIVE_KEY = "apiKey";
+  const HOST_PATH = "rpc.example.com/path";
+
+  function variants(key: string): string[] {
+    const snake = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    const kebab = snake.replace(/_/g, "-");
+    return [key, key.toLowerCase(), key.toUpperCase(), snake, kebab, `${key}Value`];
+  }
+
+  it("redacts every policy key at any depth and in any casing", { timeout: 1_000 }, () => {
+    const meta: GuardLogMeta = { safe: "kept" };
+    for (const key of SENSITIVE_KEYS) {
+      for (const variant of variants(key)) {
+        meta[variant] = `secret:${variant}`;
+      }
+    }
+
+    const nested: GuardLogMeta = { safe: "deep-kept" };
+    for (const key of SENSITIVE_KEYS) {
+      for (const variant of variants(key)) {
+        nested[variant] = `deep-secret:${variant}`;
+      }
+    }
+    meta["level1"] = {
+      level2: {
+        level3: {
+          level4: nested,
+          list: [nested, { safe: "array-kept", SECRET: "array-secret" }],
+        },
+      },
+    };
+
+    const redacted = redactLogMeta(meta)!;
+    const text = JSON.stringify(redacted);
+
+    assert.equal(redacted["safe"], "kept");
+    assert.equal((redacted["level1"] as Record<string, unknown>)["level2"] !== undefined, true);
+    assert.equal(text.includes("secret:"), false, "top-level sensitive keys are removed");
+    assert.equal(text.includes("deep-secret:"), false, "nested sensitive keys are removed");
+    assert.equal(text.includes("array-secret"), false, "sensitive keys in arrays are removed");
+    assert.equal(text.includes("deep-kept"), true, "safe nested values are kept");
+    assert.equal(text.includes("array-kept"), true, "safe array values are kept");
+    assert.equal(meta[NESTED_SENSITIVE_KEY] !== undefined, true, "input is not mutated");
+  });
+
+  it(
+    "traverses Error causes and redacts sensitive fields in each error",
+    { timeout: 1_000 },
+    () => {
+      const inner = Object.assign(new Error("inner failure"), {
+        apiKey: "inner-api-key",
+        safe: "inner-kept",
+      });
+      const middle = new Error("middle failure", { cause: inner });
+      Object.assign(middle, { password: "middle-password", safeField: "middle-kept" });
+      const outer = new Error("outer failure", { cause: middle });
+      Object.assign(outer, { TOKEN: "outer-token", publicNote: "outer-kept" });
+
+      const meta: GuardLogMeta = {
+        error: outer,
+        errors: [outer, { cause: new Error("array cause", { cause: inner }) }],
+        safe: "kept",
+      };
+
+      const redacted = redactLogMeta(meta)!;
+      const text = JSON.stringify(redacted);
+      for (const secret of ["inner-api-key", "middle-password", "outer-token"]) {
+        assert.equal(text.includes(secret), false, `Error field leaked: ${secret}`);
+      }
+      assert.ok(redacted["safe"] === "kept");
+      assert.ok(text.includes("inner-kept"), "safe Error fields survive");
+      assert.ok(text.includes("middle-kept"), "safe Error fields survive");
+      assert.ok(text.includes("outer-kept"), "safe Error fields survive");
+
+      const redactedError = redacted["error"] as Record<string, unknown>;
+      assert.equal(redactedError["name"], "Error");
+      assert.equal(redactedError["message"], "outer failure");
+      const redactedMiddle = redactedError["cause"] as Record<string, unknown>;
+      assert.equal(redactedMiddle["message"], "middle failure");
+      const redactedInner = redactedMiddle["cause"] as Record<string, unknown>;
+      assert.equal(redactedInner["message"], "inner failure");
+      assert.equal(redactedInner["safe"], "inner-kept");
+      assert.equal("apiKey" in redactedInner, false);
+    },
+  );
+
+  it(
+    "redacts URL credentials in legacy Error messages without dropping host/path",
+    { timeout: 1_000 },
+    () => {
+      const error = new Error(
+        `request failed: http://user:TOKEN_690@${HOST_PATH}?api_key=TOKEN_690`,
+      );
+      const redacted = redactLogMeta({ error })!;
+      const text = JSON.stringify(redacted);
+      assert.equal(text.includes("TOKEN_690"), false);
+      assert.equal(text.includes(HOST_PATH), true);
+    },
+  );
+
+  it("handles cyclic objects and arrays without hanging", { timeout: 1_000 }, () => {
+    const cyclic: Record<string, unknown> = { safe: "kept", token: "cyclic-token" };
+    cyclic["self"] = cyclic;
+    const cyclicArray: unknown[] = [{ safe: "array-kept", privateKey: "array-private" }];
+    cyclicArray.push(cyclicArray);
+    cyclic["list"] = cyclicArray;
+
+    const started = Date.now();
+    const redacted = redactLogMeta(cyclic)!;
+    const elapsed = Date.now() - started;
+
+    assert.ok(elapsed < 500, "redaction must not spin on a cycle");
+    assert.equal(redacted["safe"], "kept");
+    assert.equal(redacted["self"], "[redacted: circular metadata]");
+    const text = JSON.stringify(redacted);
+    assert.equal(text.includes("cyclic-token"), false);
+    assert.equal(text.includes("array-private"), false);
+    assert.equal(text.includes("array-kept"), true);
+  });
+
+  it("bounds deeply nested metadata instead of expanding without limit", { timeout: 1_000 }, () => {
+    let deep: Record<string, unknown> = { safe: "at-depth" };
+    for (let i = 0; i < 12; i += 1) deep = { next: deep };
+    const redacted = redactLogMeta(deep)!;
+    const text = JSON.stringify(redacted);
+    assert.match(text, /metadata depth limit/);
+    assert.equal(text.includes("at-depth"), false);
+  });
+});

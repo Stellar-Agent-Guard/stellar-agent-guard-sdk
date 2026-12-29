@@ -7,12 +7,15 @@
  */
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +24,7 @@ import { after, describe, it } from "node:test";
 import {
   PolicyDecodeError,
   PolicyFileReadError,
+  PolicyFileTooLargeError,
   PolicyValidationError,
   parseEventRecord,
   policyToJson,
@@ -32,11 +36,13 @@ import {
   type PolicyConfig,
 } from "../../src/index.ts";
 import {
+  DEFAULT_MAX_POLICY_FILE_BYTES,
   JsonFileCursorStore,
   createJsonLinesWriter,
   diffPolicyFiles,
   formatPolicyDiff,
   loadPolicyFromFile,
+  writePolicyFile,
 } from "../../src/fs.ts";
 
 const TOKEN = unsafeContractAddress("CDCYDGBGS5AZ5BZS6XY2SK2PHJHSOEGTN3N4INCK34KF6GU2BGC7Z6MB");
@@ -137,6 +143,123 @@ describe("loadPolicyFromFile (issue #105)", () => {
       assert.ok(rules.includes("duplicate_recipient"));
       assert.ok(rules.includes("active_window_inverted"));
       assert.match(error.message, /2 failure\(s\)/);
+      return true;
+    });
+  });
+
+  it("rejects a file above the default byte cap before reading it", async () => {
+    // Sparse file: truncate sets the size without writing payload bytes, so a
+    // file larger than the 1 MiB default stays fast to create.
+    const file = join(scratch, "huge-policy.json");
+    writeFileSync(file, "", "utf8");
+    truncateSync(file, DEFAULT_MAX_POLICY_FILE_BYTES + 1);
+
+    await assert.rejects(loadPolicyFromFile(file), (error: unknown) => {
+      assert(error instanceof PolicyFileTooLargeError);
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.path, file);
+      assert.equal(error.code, "EFBIG");
+      assert.equal(error.size, DEFAULT_MAX_POLICY_FILE_BYTES + 1);
+      assert.equal(error.maxBytes, DEFAULT_MAX_POLICY_FILE_BYTES);
+      assert.match(error.message, new RegExp(String(DEFAULT_MAX_POLICY_FILE_BYTES)));
+      return true;
+    });
+  });
+
+  it("honours a configurable maxBytes cap and accepts a file at the limit", async () => {
+    const text = JSON.stringify(policyToJson(samplePolicy()));
+    const file = writeTemp("bounded-policy.json", text);
+    const bytes = Buffer.byteLength(text, "utf8");
+
+    const loaded = await loadPolicyFromFile(file, { maxBytes: bytes });
+    assert.deepEqual(loaded, samplePolicy());
+
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: bytes - 1 }), (error: unknown) => {
+      assert(error instanceof PolicyFileTooLargeError);
+      assert.equal(error.size, bytes);
+      assert.equal(error.maxBytes, bytes - 1);
+      return true;
+    });
+  });
+
+  it("rejects a non-positive or non-integer maxBytes", async () => {
+    const file = writeTemp("valid-for-options.json", JSON.stringify(policyToJson(samplePolicy())));
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: 0 }), RangeError);
+    await assert.rejects(loadPolicyFromFile(file, { maxBytes: 1.5 }), RangeError);
+  });
+
+  it("sets a stable reason for not_found and maps Windows and POSIX codes", async () => {
+    const missing = join(scratch, "does-not-exist-reason.json");
+    await assert.rejects(loadPolicyFromFile(missing), (error: unknown) => {
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.reason, "not_found");
+      assert.equal(error.code, "ENOENT");
+      return true;
+    });
+
+    const windowsCodes: Array<[string, string]> = [
+      ["ERROR_FILE_NOT_FOUND", "not_found"],
+      ["ERROR_PATH_NOT_FOUND", "not_found"],
+      ["ERROR_ACCESS_DENIED", "permission_denied"],
+      ["ERROR_PRIVILEGE_NOT_HELD", "permission_denied"],
+      ["ERROR_DIRECTORY", "is_directory"],
+      ["ENOENT", "not_found"],
+      ["ENOTDIR", "not_found"],
+      ["EACCES", "permission_denied"],
+      ["EPERM", "permission_denied"],
+      ["EISDIR", "is_directory"],
+      ["EJSONPARSE", "invalid_json"],
+    ];
+    for (const [code, reason] of windowsCodes) {
+      const error = new PolicyFileReadError("failed", { path: "/tmp/p.json", code });
+      assert.equal(error.reason, reason, `code ${code} must map to ${reason}`);
+    }
+  });
+
+  it("reports permission_denied without leaking file contents", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("chmod does not revoke read access on Windows");
+      return;
+    }
+    const dir = join(scratch, "policy-permission-dir");
+    mkdirSync(dir);
+    const file = join(dir, "policy.json");
+    const secret = "S_SECRET_FILE_CONTENT_MARKER";
+    writeFileSync(file, secret, "utf8");
+    chmodSync(file, 0o000);
+    if (process.getuid?.() === 0) {
+      chmodSync(file, 0o600);
+      t.skip("root can read a 0o000 file");
+      return;
+    }
+    try {
+      await assert.rejects(loadPolicyFromFile(file), (error: unknown) => {
+        assert(error instanceof PolicyFileReadError);
+        assert.equal(error.reason, "permission_denied");
+        assert.equal(error.code, "EACCES");
+        assert.ok(error.message.includes(file), "message must name the path");
+        assert.ok(!error.message.includes(secret), "message must not include contents");
+        return true;
+      });
+    } finally {
+      chmodSync(file, 0o600);
+    }
+  });
+
+  it("reports is_directory for a directory path and invalid_json for a corrupt cursor store", async () => {
+    const dir = join(scratch, "policy-is-dir");
+    mkdirSync(dir);
+    await assert.rejects(loadPolicyFromFile(dir), (error: unknown) => {
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.reason, "is_directory");
+      return true;
+    });
+
+    const corrupt = writeTemp("cursor-reason-invalid.json", "{ not json");
+    await assert.rejects(new JsonFileCursorStore({ path: corrupt }).load(), (error: unknown) => {
+      assert(error instanceof PolicyFileReadError);
+      assert.equal(error.reason, "invalid_json");
+      assert.equal(error.code, "EJSONPARSE");
       return true;
     });
   });
@@ -557,5 +680,120 @@ describe("createJsonLinesWriter (issue #427)", () => {
       () => createJsonLinesWriter({ path: file, maxFiles: -1 }),
       (error: unknown) => error instanceof RangeError,
     );
+  });
+});
+
+describe("writePolicyFile (issue #672)", () => {
+  it("writes a validated policy atomically and replaces an existing file", async () => {
+    const file = join(scratch, "write-policy-existing.json");
+    writeFileSync(file, JSON.stringify(policyToJson(samplePolicy({ per_tx_cap: 1n }))), "utf8");
+
+    const next = samplePolicy({ per_tx_cap: 2000n });
+    await writePolicyFile(file, next);
+
+    assert.deepEqual(await loadPolicyFromFile(file), next);
+    assert.deepEqual(
+      readdirSync(scratch).filter((name) => name.endsWith(".tmp")),
+      [],
+      "a successful write must leave no temp file",
+    );
+  });
+
+  it("creates the file when it does not exist and applies the requested mode", async () => {
+    const file = join(scratch, "write-policy-new.json");
+    await writePolicyFile(file, samplePolicy(), { mode: 0o600 });
+
+    assert.deepEqual(await loadPolicyFromFile(file), samplePolicy());
+    if (process.platform !== "win32") {
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+    }
+  });
+
+  it("rejects an invalid policy before touching the filesystem", async () => {
+    const file = join(scratch, "write-policy-invalid.json");
+    const invalid = { ...samplePolicy(), assets: ["not-an-address"] } as unknown as PolicyConfig;
+
+    await assert.rejects(writePolicyFile(file, invalid), (error: unknown) => {
+      assert(error instanceof PolicyDecodeError);
+      return true;
+    });
+    assert.equal(existsSync(file), false, "an invalid policy must not create a file");
+    assert.deepEqual(
+      readdirSync(scratch).filter((name) => name.endsWith(".tmp")),
+      [],
+    );
+  });
+
+  it("does not create missing parent directories unless asked", async () => {
+    const directory = join(scratch, "missing-parent");
+    const file = join(directory, "policy.json");
+
+    await assert.rejects(writePolicyFile(file, samplePolicy()));
+    assert.equal(existsSync(directory), false);
+
+    await writePolicyFile(file, samplePolicy(), { createDirectories: true });
+    assert.deepEqual(await loadPolicyFromFile(file), samplePolicy());
+  });
+
+  it("fails in a read-only directory and removes the temp file", async (t) => {
+    const directory = join(scratch, "readonly-dir");
+    mkdirSync(directory);
+    const file = join(directory, "policy.json");
+    if (process.platform === "win32") {
+      t.skip("POSIX directory permissions are not enforced on Windows");
+      return;
+    }
+    if (process.getuid?.() === 0) {
+      t.skip("root bypasses directory write permissions");
+      return;
+    }
+    chmodSync(directory, 0o500);
+    try {
+      await assert.rejects(writePolicyFile(file, samplePolicy()));
+      assert.equal(existsSync(file), false);
+      assert.deepEqual(readdirSync(directory), [], "the temp file must be removed on failure");
+    } finally {
+      chmodSync(directory, 0o700);
+    }
+  });
+});
+
+describe("JsonFileCursorStore crash atomicity (issue #674)", () => {
+  const scope: CursorStoreScope = {
+    network: "rpc.testnet",
+    guard: GUARD,
+    stream: "events",
+  };
+
+  it("keeps the previous complete cursor file and no temp file when a save fails", async () => {
+    const file = join(scratch, "cursor-crash.json");
+    const store = new JsonFileCursorStore({ path: file });
+    await store.save("v1", scope);
+
+    // The second save derives its temp path deterministically; a directory at
+    // that path makes the temp open fail, simulating a crash before rename.
+    const blockedTemp = `${file}.${process.pid}.2.tmp`;
+    mkdirSync(blockedTemp);
+
+    await assert.rejects(store.save("v2", scope));
+
+    const restored = new JsonFileCursorStore({ path: file });
+    assert.equal(
+      await restored.load(scope),
+      "v1",
+      "a failed save must leave the previous complete cursor file",
+    );
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, string>;
+    assert.deepEqual(Object.values(parsed), ["v1"]);
+
+    rmSync(blockedTemp, { recursive: true, force: true });
+    assert.deepEqual(
+      readdirSync(scratch).filter((name) => name.endsWith(".tmp")),
+      [],
+      "no temp file may be left behind after the failure",
+    );
+
+    await store.save("v2", scope);
+    assert.equal(await new JsonFileCursorStore({ path: file }).load(scope), "v2");
   });
 });

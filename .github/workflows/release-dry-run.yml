@@ -32,6 +32,12 @@ on:
       - ".github/workflows/release-dry-run.yml"
   workflow_dispatch:
 
+# Issue #694: only the newest packaging run for a PR matters. It uses no
+# credential and publishes nothing, so cancelling a superseded run is safe.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -73,6 +79,12 @@ jobs:
       # tests, scripts, src, docs or .env* in the tarball.
       - name: published-file-set assertion
         run: npm run test:pack -- release-dry-run/pack.json
+
+      # Exercise the lockfile-only commands from publish.yml on PRs as well.
+      - name: generate SBOMs (no publish)
+        run: |
+          npm sbom --sbom-format=cyclonedx --sbom-type=library --package-lock-only --omit=dev > release-dry-run/production.cdx.json
+          npm sbom --sbom-format=cyclonedx --sbom-type=library --package-lock-only --include=dev > release-dry-run/all-dependencies.cdx.json
 
       # The publish path itself, with no token: npm resolves the manifest,
       # applies the `files` whitelist, runs the lifecycle scripts and stops

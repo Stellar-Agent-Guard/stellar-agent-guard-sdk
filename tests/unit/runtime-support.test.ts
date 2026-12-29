@@ -86,9 +86,12 @@ describe("runtime support matrix (issue #326)", () => {
       assert.ok(gates.length > 0, `supported target has no \`npm run\` gate: ${row.target}`);
       for (const gate of gates) {
         assert.ok(pkg.scripts?.[gate], `documented gate is not a package.json script: ${gate}`);
+        // The gate may be a bare `run: npm run <gate>` or wrapped by the gate
+        // timing helper (issue #693), which keeps the command as an argument.
+        const escaped = gate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         assert.match(
           ci,
-          new RegExp(`run: npm run ${gate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`),
+          new RegExp(`npm run ${escaped}(?=[\\s"']|$)`),
           `documented gate is not executed by CI: ${gate}`,
         );
       }

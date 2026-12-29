@@ -27,6 +27,18 @@ Then review `git diff tests/unit/__snapshots__/public-api-surface.json` and comm
 - `policyToJson(policy)` / `policyFromJson(input)` (aliases `encodePolicyJson` / `decodePolicyJson`) and `POLICY_JSON_VERSION` — lossless JSON representation of a `PolicyConfig` with decimal-string integers, fixed key order and `PolicyDecodeError` paths. See [Policy JSON](api/policy-json.md).
 - `validateGuardPolicyAgainstSchema(policy, schema, options?)`, `POLICY_SCHEMA_PATH`, `SCHEMA_DIALECT`, `SCHEMA_RULE_ID_ANNOTATION`, `SCHEMA_VS_CODE_RULES`, `ruleForKeyword()`, `ruleFromAnnotation()` — schema-driven SPEC §8 validation with the shared rule vocabulary. See [Policy Schema Validation](api/policy-schema.md).
 
+### Node-only filesystem helpers (`stellar-agent-guard-sdk/fs`)
+
+Node-only; never import from the browser-safe root entry. Durability guarantees
+for the cursor store are on [file cursor store durability](fs-durability.md).
+
+- `loadPolicyFromFile(path, options?)` — Read, parse and validate a GuardPolicy JSON file; throws `PolicyFileReadError` (branch on its stable `reason`: `not_found`, `permission_denied`, `is_directory`, `invalid_json`, `io_error`), `PolicyDecodeError` or `PolicyValidationError`.
+- `writePolicyFile(path, policy, options?)` — Atomically write a policy JSON file: validates with `policyToJson()`, writes a temp file in the same directory, fsyncs, applies `mode` before the rename, then renames. Missing parent directories are created only with `{ createDirectories: true }`. Failed writes remove the temp file and leave any existing file intact.
+- `diffPolicyFiles(leftPath, rightPath, options?)` — Load and validate two policy files and return `{ diff, changes, summary }`.
+- `JsonFileCursorStore` — Durable file-backed `CursorStore` keyed by scope. Atomic temp-file-and-rename writes, no `fsync`, one writer per file; see [durability](fs-durability.md).
+- `createJsonLinesWriter(options)` — Append-only JSON Lines sink for guard events with size-based rotation and optional `fsync`.
+- `FileHeartbeatStateStore` — Durable file-backed heartbeat checkpoint store.
+
 Errors: use the [error catalog](errors.md#error-classes) for the class → cause → fix mapping, and [troubleshooting: error classes](troubleshooting.md#error-classes) for symptom-first guidance. Before going live, work through the [production readiness checklist](production-readiness.md).
 
 ### Constructor options
@@ -89,6 +101,10 @@ For a `pending` outcome from `waitForAdminOp()`, `admin.op`, `admin.guard` and t
 #### Operator Runbooks
 
 See the [Agent Key Rotation and Recovery runbook](concepts/custom-account-signing.md#operator-runbook-agent-key-rotation-and-recovery) for procedures to rotate the agent key of a custom account and recover from rotation failures.
+
+#### Heartbeat cadence: grace, interval and jitter
+
+See [Heartbeat cadence: grace, interval and jitter](heartbeat-cadence.md) for the relationship between `dms_grace_secs`, `intervalMs` and worst-case delay, a numeric worked example for a seven-day grace, why retry jitter is bounded, and what happens on a missed beat (linking to the late-beat reporting below).
 
 #### Heartbeat input validation (issue #341)
 
@@ -253,6 +269,7 @@ one-shot form.
 - `describePolicy(policy: PolicyConfig | null, options?: DescribePolicyOptions): string` — A compact, log-friendly rendering of the policy in force. See [Describing a policy](#describing-a-policy-issue-343).
 - `verifyAgentSignature(publicKey, payload, signature): boolean` — Verify-only Ed25519 check against a strkey or raw 32-byte key.
 - `GuardError`, `SimulationError`, `SigningError`, `BroadcastError`, `PolicyDecodeError`, and `ContractResponseError` — Typed operational failure hierarchy. Invalid input is separate: `InvalidInputError`, `InvalidFeeCeilingError`, and `PolicyEncodeError` extend `TypeError`.
+- `isGuardError(value)` — Never-throwing type predicate that returns true for every exported SDK error class and false for lookalike plain objects. Uses a shared symbol brand rather than prototype identity, so it works across duplicated package copies and realms where `instanceof GuardError` fails; see [when to prefer it](errors.md#checking-an-error-with-isguarderror).
 - `isRetryable(error)` / `isFailClosed(error)` — Advisory, never-throwing predicates backed by an exhaustive registry of every exported error class. `isRetryable()` is true only for the documented stale-ledger, sequence-collision, min-fee and rate-limit classes; `isFailClosed()` is true for `GuardUndeterminedError` and wrapped transport failures, and false for policy blocks. They do not replace narrowing `InvokeOutcome.kind` or checking `retry.exhausted`; see the full [classification table](troubleshooting.md#advisory-error-predicates).
 - `verifyGuardWasm(bytes, expected?)` / `verifyGuardWasmStream(stream, { expected?, chunkSize? })` — Buffered and streaming artifact verification returning the same `{ ok, expected, actual }` shape. The streaming form accepts `AsyncIterable<Uint8Array>` and bounds SDK memory to one chunk plus constant hasher state; the buffered form is a convenience wrapper that holds the whole artifact.
 - `PolicyEncodeError` — A policy draft could not be encoded. It is the pre-submission counterpart to `PolicyDecodeError`: `path`, `field`, and `rule` describe the first failure, while `failures: readonly PolicyEncodingFailure[]` holds **all** of them (with `PolicyEncodingRuleId` values `invalid_type`, `missing_field`, `invalid_address`, `invalid_symbol`, and `integer_out_of_range`) so a policy-editor form can highlight every bad field in one pass. Nothing is encoded when it throws.
@@ -392,6 +409,84 @@ describePolicy(policy);
 ```ts no-check: fragment expects describePolicy from the surrounding example
 describePolicy(policy, { detail: true, nowSecs: 1_700_000_000 });
 ```
+
+#### Reading a policy diff in review
+
+`formatPolicyDiff()` says what changed. It does not say whether the change gives the agent more authority, and that is the question a reviewer has to answer. Read each line as one of two directions:
+
+- **Widening** — the guard would authorize something it refuses today.
+- **Narrowing** — the guard would refuse something it authorizes today.
+
+> **A widening change needs a second reviewer.** One widening line is enough, however many narrowing lines sit beside it: the directions do not cancel out. When a line's direction is unclear, treat it as widening.
+
+A proposal that looks mixed:
+
+```ts
+import {
+  DEFAULT_GUARD_POLICY,
+  formatPolicyDiff,
+  policyDiff,
+  unsafeAccountAddress,
+  unsafeContractAddress,
+  type ReadonlyPolicyConfig,
+} from "stellar-agent-guard-sdk";
+
+const VENDOR = unsafeAccountAddress("GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH");
+const TREASURY = unsafeAccountAddress("GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H");
+const DEX = unsafeContractAddress("CAJJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4LNU");
+
+const installed: ReadonlyPolicyConfig = {
+  ...DEFAULT_GUARD_POLICY,
+  per_tx_cap: 250n,
+  window_cap: 1_000n,
+  protocols: [{ contract: DEX, fns: ["swap"] }],
+  recipients: [VENDOR],
+  blocked_recipients: [TREASURY],
+};
+const proposed: ReadonlyPolicyConfig = {
+  ...installed,
+  per_tx_cap: 500n,
+  window_cap: 800n,
+  protocols: [{ contract: DEX, fns: null }],
+  recipients: [TREASURY],
+  blocked_recipients: [],
+};
+
+console.log(formatPolicyDiff(policyDiff(installed, proposed)));
+```
+
+It prints exactly:
+
+```text
+~ per_tx_cap: 250 -> 500
+~ window_cap: 1000 -> 800
+~ protocols[0].fns: [swap] -> null
+- recipients[0]: GAOBCRXTCO4ZCBNHALJUMJJ5JDXNOUZ7U6VZJX4UBTXAHQEO66IPU6PH
++ recipients[0]: GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H
+- blocked_recipients[0]: GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H
+```
+
+| Line | Direction | Why |
+| --- | --- | --- |
+| `per_tx_cap: 250 -> 500` | Widening | A single transfer may be twice as large. |
+| `window_cap: 1000 -> 800` | Narrowing | Less can be spent per rolling window. |
+| `protocols[0].fns: [swap] -> null` | Widening | `null` means *any* function on that contract. It is not an empty list. |
+| `- recipients[0]` | Narrowing | An allowlisted recipient is gone. |
+| `+ recipients[0]` | Widening | A new recipient can be paid. |
+| `- blocked_recipients[0]` | Widening | A removal, but of a restriction. |
+
+This proposal needs a second reviewer: four of its six lines widen, even though the window cap went down.
+
+`+` and `-` are not directions. They report the entry's [`PolicyChange`](../src/policy-diff.ts) `kind` (`added`, `removed` or `changed`), so removing a block or a `recipient_window_caps` entry shows as `-` and still widens. `PolicyChange` has no direction field in this version; judge from its `field`, `before` and `after`, whose exact semantics are documented on that type.
+
+Four fields are easy to misread:
+
+- `window_secs`: a **shorter** window widens, because the same `window_cap` is available again sooner.
+- `dms_grace_secs`, `active_until` and `protocol_calls_per_window`: `0` switches the limit off, so a change **to** `0` widens although the number went down.
+- `active_from`: an earlier start widens.
+- `paused`: `true -> false` widens everything the policy allows.
+
+To put the check in front of an operator before submission, `previewSetPolicy()` returns the same `diff` against the policy installed on chain.
 
 #### Freezing a policy without taking ownership (issue #293)
 

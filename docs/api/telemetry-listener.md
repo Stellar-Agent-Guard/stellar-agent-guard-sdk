@@ -46,7 +46,7 @@ const listener = new GuardTelemetryListener({
 });
 ```
 
-The store loads the file on first use, treats a missing file as empty, writes atomically (temp file + rename), and skips a write when the cursor did not change. Corrupt JSON raises `PolicyFileReadError` naming the path; `recoverCorrupt: true` opts into an explicit reset instead.
+The store loads the file on first use, treats a missing file as empty, writes atomically (temp file + rename), and skips a write when the cursor did not change. Corrupt JSON raises `PolicyFileReadError` naming the path (with `reason: "invalid_json"`); `recoverCorrupt: true` opts into an explicit reset instead. Use one writer per file; the crash, `fsync` and network-filesystem guarantees are on [file cursor store durability](../fs-durability.md).
 
 #### `GuardTelemetryLocalConfig` (local-only listener, no RPC)
 

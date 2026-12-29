@@ -25,6 +25,7 @@ import {
   InvalidFeeCeilingError,
   InvalidInputError,
   InvokeRetryError,
+  isGuardError,
   PolicyDecodeError,
   PolicyEncodeError,
   PolicyFileReadError,
@@ -179,6 +180,13 @@ expectTypeOf<GuardError>().not.toExtend<InvalidInputError>();
 // InvalidFeeCeilingError extends InvalidInputError
 expectTypeOf<InvalidFeeCeilingError>().toExtend<InvalidInputError>();
 expectTypeOf<InvalidFeeCeilingError>().toExtend<TypeError>();
+
+// isGuardError narrows an unknown value to GuardError
+declare const unknownValue: unknown;
+if (isGuardError(unknownValue)) {
+  expectTypeOf(unknownValue).toEqualTypeOf<GuardError>();
+  void unknownValue.toJSON();
+}
 
 // ---------------------------------------------------------------------------
 // 4. Options Interfaces Accept Documented Keys
@@ -338,6 +346,19 @@ declare const readonlyPolicy: ReadonlyPolicyConfig;
 readonlyPolicy.paused = true;
 // @ts-expect-error ReadonlyPolicyConfig is frozen and its protocols array cannot be mutated
 readonlyPolicy.protocols.push({ contract: "" as ContractAddress, fns: null });
+
+// 6d-2. Frozen policies stay readonly (nested elements and optional fields)
+// @ts-expect-error nested protocol rule properties are readonly
+readonlyPolicy.protocols[0]!.contract = "" as ContractAddress;
+// @ts-expect-error the optional per-rule paused flag is readonly
+readonlyPolicy.protocols[0]!.paused = true;
+// @ts-expect-error a rule's fns array is readonly, so it cannot be pushed to
+readonlyPolicy.protocols[0]!.fns?.push("transfer");
+// @ts-expect-error top-level scalar fields are readonly
+readonlyPolicy.per_tx_cap = 1n;
+// @ts-expect-error a ReadonlyPolicyConfig is not assignable to the mutable PolicyConfig
+const _mutableView: PolicyConfig = readonlyPolicy;
+void _mutableView;
 
 // 6e. Negative case: invalid option field types (timeoutMs must be number, not string)
 const _invalidTimeout: PreFlightCheckOptions = {

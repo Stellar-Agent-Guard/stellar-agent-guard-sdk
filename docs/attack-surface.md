@@ -21,6 +21,7 @@ existing, so this inventory cannot silently rot.
 | [Agent signing and auth digests](#agent-signing-and-auth-digests) | key forms, signatures, auth entries | in + out |
 | [Simulation and pre-flight verdicts](#simulation-and-pre-flight-verdicts) | RPC simulation results, transaction envelopes | inbound |
 | [Policy validation and decoding](#policy-validation-and-decoding) | on-chain `ScVal`, JSON policy files, schema | inbound |
+| [Policy file loading](#policy-file-loading) | policy file path and size | inbound |
 | [RPC event data](#rpc-event-data) | `getEvents` / `getTransaction` / diagnostic payloads | inbound |
 | [Telemetry outputs](#telemetry-outputs) | decoded events, counters, exports | outbound |
 | [Logs](#logs) | host-supplied metadata | outbound |
@@ -89,6 +90,21 @@ rejects what it cannot fully understand instead of filling in defaults.
 | Secret rule | policies are public configuration — no secrets belong in them, and none are copied into telemetry |
 | Tests | `tests/unit/policy.test.ts`, `tests/unit/policy-schema.test.ts` |
 
+## Policy file loading
+
+`loadPolicyFromFile()` reads a policy JSON file from disk before parsing it. A
+byte-size guard checks the file stat first, so a mistakenly huge or hostile path
+is rejected before its contents are read into memory.
+
+| Field | Value |
+| --- | --- |
+| Implementing code | `src/fs.ts` |
+| Untrusted input | the policy file path, its size, and the file bytes |
+| Public output | a validated `GuardPolicy` |
+| Fail-closed behaviour | files larger than `maxBytes` (default `DEFAULT_MAX_POLICY_FILE_BYTES` = 1 MiB) fail with `PolicyFileTooLargeError` (`code = "EFBIG"`, `size`, `maxBytes`) before `readFile`; missing or unreadable files fail with `PolicyFileReadError` carrying the errno code |
+| Secret rule | a policy file is public configuration; the loader never logs file contents or paths in the too-large message beyond the path the caller supplied |
+| Tests | `tests/unit/fs.test.ts` |
+
 ## RPC event data
 
 Committed events, simulation diagnostics, and failed-transaction diagnostics all
@@ -123,8 +139,8 @@ is re-checked before decoding, and unknown topics are dropped.
 | Untrusted input | host-supplied logger and metadata objects |
 | Public output | whatever the host logger writes |
 | Fail-closed behaviour | `SILENT_LOGGER` is the default: nothing is written unless a logger is supplied. Metadata is sanitized before it reaches the sink |
-| Secret rule | `Uint8Array`/`Buffer` values become `[redacted: binary payload]`; functions are dropped; depth and circular references are bounded, so an error object cannot leak a key or a whole envelope |
-| Tests | `tests/unit/logger.test.ts` |
+| Secret rule | Known sensitive keys (private/secret/signer/signature/raw/diagnostic/payload/argument/args/password/passphrase/credential/authorization/token/API-key/access-key/seed/mnemonic) are removed at any depth in any casing, including inside `Error` causes and arrays; URL credentials in metadata and messages are stripped while host and path remain; `Uint8Array`/`Buffer` values become `[redacted: binary payload]`; functions are dropped; depth and circular references are bounded, so an error object cannot leak a key or a whole envelope. `tests/unit/transport.test.ts` proves RPC URL tokens never appear in error messages, JSON error fields or logger output for connection failures, timeouts and HTTP errors in both the `server` and `url` transport forms |
+| Tests | `tests/unit/logger.test.ts`, `tests/unit/transport.test.ts` |
 
 `createRedactingLogger()` exports that same wrapper so a host's own log calls
 get the SDK's redaction, level filtering, receiver preservation and sink

@@ -6,6 +6,12 @@
  * semantics as {@link deadManRemaining}, so the two helpers can never disagree
  * about whether a countdown exists. It is a display helper only: nothing on the
  * authorization path reads it.
+ *
+ * The window is measured in unix seconds (`last_heartbeat + dms_grace_secs -
+ * now`, see {@link deadManRemaining}): it is ledger/clock-second based and
+ * deliberately does not follow local time, calendar dates, or daylight-saving
+ * time. A DST transition changes only a locality's wall-clock labels, never the
+ * unix-second countdown.
  */
 import { deadManRemaining, isDeadManFrozen } from "./policy.ts";
 import type { GuardStatus, ReadonlyPolicyConfig } from "./policy.ts";
@@ -51,6 +57,9 @@ const RATIO_SCALE = 10_000n;
  *   when the contract already reports it dead-man-frozen ({@link isDeadManFrozen});
  * - `"warn"` when `elapsed >= warnRatio * dms_grace_secs`;
  * - `"ok"` otherwise, including a `now` earlier than the last heartbeat.
+ *
+ * All times are unix seconds; the grace window never follows local time,
+ * calendar dates, or daylight-saving time.
  *
  * @param nowSecs Overrides `status.now` (e.g. a ticking UI clock between polls).
  * @param warnRatio Fraction of the grace period that starts `"warn"`; must be in

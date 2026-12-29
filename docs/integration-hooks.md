@@ -496,6 +496,23 @@ result unchanged; `blocked` throws `GuardBlockedError`; `undetermined` throws
 `PreFlightUndeterminedError` — both before `execute` is entered. A tool with no
 `execute` is returned untouched.
 
+## Shared example harness (issue #662)
+
+Adapter example tests use `tests/unit/example-harness.ts` instead of building
+their own spies and mock RPC servers. It exports:
+
+- `createFakeTransport(options?)` — an in-memory Soroban RPC server that records
+  every method call, simulates allowed transfers and returns a blocked diagnostic
+  for the blocked recipient. Pass `.server` as the example's `serverOverride`; it
+  never touches the network.
+- `createCaptureLogger()` — a `GuardLogger` + `BlockedHookLogger` that stores
+  every call in `.entries` for assertions instead of writing output.
+- `TEST_POLICY` — one valid, non-deny-all policy fixture (with
+  `HARNESS_GUARD` and the harness addresses) shared by the tests.
+
+When adding an adapter example test, reuse the harness and wrap the call in the
+file's offline check so a real network call fails the test.
+
 ## Compatibility smoke fixtures
 
 The compatibility evidence is executable, not just a type check:

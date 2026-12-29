@@ -96,10 +96,19 @@ When this override is invoked, it is handled with complete transparency:
 
 ## Deprecation Tracking Table
 
-This table records all public API deprecations, their announced version, replacement, and eventual removal release.
+This table tracks every public symbol marked `@deprecated`, including symbols
+whose deprecation has not yet shipped in a numbered release. “Not recorded”
+means release history does not identify a version; “not scheduled” means no
+removal version has been announced. Do not infer either version from source
+commit dates. Under the policy above, removal is only permitted at a minor
+boundary after at least one minor release cycle.
 
-| Removed in | Export | Replaced by | Announced |
-| :--- | :--- | :--- | :--- |
-| *(none yet)* | — | — | — |
+| Symbol | Introduced | Deprecated | Planned removal | Replacement |
+| :--- | :--- | :--- | :--- | :--- |
+| `PreFlightUndeterminedError` | Not recorded in release history | Source annotation; release version not recorded | Not scheduled; a minor boundary after at least one minor cycle, with version to be announced | [`GuardUndeterminedError`](../MIGRATION.md#preflightundeterminederror-to-guardundeterminederror) |
+| `GuardReasonName` | Not recorded in release history | Source annotation; release version not recorded | Not scheduled; a minor boundary after at least one minor cycle, with version to be announced | [`GuardReason`](../MIGRATION.md#guardreasonname-to-guardreason) |
 
-*Note: No exports have been deprecated or removed in `stellar-agent-guard-sdk` to date. Deprecations will be appended here as they occur.*
+The replacement links lead to the relevant migration instructions in
+[`MIGRATION.md`](../MIGRATION.md). Keep this table synchronized with source
+`@deprecated` annotations and add a migration heading before announcing a
+replacement.

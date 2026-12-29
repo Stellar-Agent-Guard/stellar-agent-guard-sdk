@@ -36,6 +36,12 @@ export interface TestProject {
   readonly concurrency: number | null;
   /** Whether this project reads `.env.phase2` and therefore needs it to run. */
   readonly needsEnvFile: boolean;
+  /**
+   * Whether the runner installs the offline network guard (issue #695) for
+   * this project. The guard is scoped to the project's directory, so a combined
+   * `all` run still lets the live suite use the network.
+   */
+  readonly offlineGuard: boolean;
   /** One-line description used in output and error messages. */
   readonly description: string;
 }
@@ -53,6 +59,7 @@ export const TEST_PROJECTS: Record<string, TestProject> = {
     match: /\.test\.ts$/u,
     concurrency: null,
     needsEnvFile: false,
+    offlineGuard: true,
     description: "offline unit suite (no network, no secrets)",
   },
   integration: {
@@ -60,6 +67,7 @@ export const TEST_PROJECTS: Record<string, TestProject> = {
     match: /\.test\.ts$/u,
     concurrency: 1,
     needsEnvFile: true,
+    offlineGuard: false,
     description: "live testnet suite (requires .env.phase2)",
   },
 };

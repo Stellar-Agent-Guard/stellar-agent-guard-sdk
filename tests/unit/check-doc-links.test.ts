@@ -2,12 +2,13 @@
  * Markdown link checker (issue #140): extraction, anchors, and resolution rules.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
   anchorsOf,
+  checkOrganizationRepositoryLink,
   checkRelative,
   extractLinks,
   isExternal,
@@ -117,9 +118,50 @@ describe("scope", () => {
     assert.ok(files.some((f) => f.startsWith("docs/")));
     assert.ok(!files.some((f) => f.includes("fixtures")));
   });
+
+  it("checks configured GitHub repositories against the current owner", () => {
+    const repositories = ["stellar-agent-guard-sdk", "stellar-agent-guard-contracts"];
+    assert.equal(
+      checkOrganizationRepositoryLink(
+        "https://github.com/Stellar-Agent-Guard/stellar-agent-guard-sdk/issues",
+        "Stellar-Agent-Guard",
+        repositories,
+      ),
+      null,
+    );
+    assert.match(
+      checkOrganizationRepositoryLink(
+        "https://github.com/aigbagbobila/stellar-agent-guard-contracts",
+        "Stellar-Agent-Guard",
+        repositories,
+      ) ?? "",
+      /must use the Stellar-Agent-Guard organization/,
+    );
+    assert.equal(
+      checkOrganizationRepositoryLink(
+        "https://github.com/aigbagbobila/other-project",
+        "Stellar-Agent-Guard",
+        repositories,
+      ),
+      null,
+    );
+  });
 });
 
 describe("repository docs", () => {
+  it("contain no old-owner links for organization repositories", () => {
+    const staleOrgLink =
+      /github\.com\/aigbagbobila\/stellar-agent-guard-(?:sdk|contracts|dashboard)(?:\/|[?#)]|$)/i;
+    const staleLinks = markdownFiles(process.cwd()).flatMap((file) =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .flatMap((line, index) =>
+          staleOrgLink.test(line) ? [`${file}:${index + 1}: ${line.trim()}`] : [],
+        ),
+    );
+    assert.deepEqual(staleLinks, [], `Stale organization links:\n${staleLinks.join("\n")}`);
+  });
+
   it("have no broken relative links or anchors (the PR gate, run in-suite)", async () => {
     const { spawnSync } = await import("node:child_process");
     const run = spawnSync(process.execPath, ["scripts/check-doc-links.ts"], { encoding: "utf-8" });

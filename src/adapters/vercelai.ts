@@ -59,8 +59,14 @@ import {
  * `ContractCall` is application knowledge, supplied as `toContractCall`.
  */
 export interface VercelAIToolLike {
-  /** The tool's own `execute`; may be absent, in which case there is nothing to guard. */
-  execute?: ((input: never, options: unknown) => Promise<unknown>) | undefined;
+  /**
+   * The tool's own `execute`; may be absent, in which case there is nothing to
+   * guard. Streaming tools may return an async iterable instead of a value; it
+   * is passed through untouched after the pre-flight verdict.
+   */
+  execute?:
+    | ((input: never, options: unknown) => Promise<unknown> | AsyncIterable<unknown>)
+    | undefined;
 }
 
 /** The subset of an AI SDK tool call this adapter can describe. */
