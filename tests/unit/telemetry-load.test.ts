@@ -209,7 +209,7 @@ describe("telemetry retention under load (issue #503)", () => {
       buffer: { max: BUFFER_MAX },
     });
 
-    const result = await listener.poll({ startLedger: 1_000, cursor: "cursor-start" });
+    const result = await listener.poll({ cursor: "cursor-start" });
     assert.equal(result.events.length, EVENTS - unknownTopicEvents);
     assert.equal(result.dropped.unknownTopic, unknownTopicEvents);
     assert.deepEqual({ ...result.dropped, unknownTopic: 0 }, emptyDrops());
