@@ -227,6 +227,7 @@
     "HeartbeatStopResult": "interface",
     "HeartbeatSubmission": "interface",
     "HeartbeatSubmitContext": "interface",
+    "HeartbeatSummary": "interface",
     "hostAbortSignal": "function",
     "INCLUSION_FEE": "value",
     "InMemoryCursorStore": "class",

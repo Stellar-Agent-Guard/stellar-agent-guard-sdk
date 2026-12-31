@@ -15,6 +15,7 @@ as the change — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Added
 
+- `summary()` on `HeartbeatHandle`: returns a JSON-serializable, process-local snapshot of beats accepted, submissions failed, beats late, the last accepted beat time, the last error class and message, and uptime. Counters are monotonic for the handle's lifetime and match `onBeat`/`onError`/`onLateBeat`; the snapshot excludes signer output, signatures and transaction XDR (#461).
 - `evaluateFeeCeiling()` pure helper and `FeeCeilingVerdict` / `FeeCeilingVerdictKind` types: evaluate a complete `FeeBreakdown` against a fee ceiling without network access or rerunning interceptors, distinguishing over-budget fees from blocked or undetermined policy outcomes (#309).
 - Configurable inclusion fees in cost estimates and transaction assembly: `inclusionFeeStroops` / `inclusionFee` options on `feeBreakdown()`, `CostPreCheckConfig`, `CostPreCheckOptions`, `CostPreChecker`, and `invoke()` parameters, backed by `DEFAULT_INCLUSION_FEE_STROOPS` and `parseInclusionFee()`, keeping cost estimates and assembled transaction envelopes consistent (#310).
 

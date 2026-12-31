@@ -2,8 +2,9 @@
  * Unit tests for live fixture lifecycle, schema validation, and precondition checks.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { Account, Keypair, nativeToScVal, rpc, xdr } from "@stellar/stellar-sdk";
 import {
@@ -23,6 +24,11 @@ import {
   type Phase2Config,
 } from "../integration/harness.ts";
 import { unsafeContractAddress, unsafeAccountAddress } from "../../src/policy.ts";
+import {
+  FixtureIntegrityError,
+  checkFixtureIntegrity,
+  formatFixtureIntegrityReport,
+} from "../../scripts/check-fixture-integrity.ts";
 
 const FIXTURE_PATH = resolve(process.cwd(), "tests/fixtures/phase2-instance.json");
 
@@ -403,5 +409,119 @@ describe("parallel-safe live suite execution and fixture resolution (issue #98)"
     } finally {
       console.warn = origWarn;
     }
+  });
+});
+
+describe("fixture integrity check (issue #744)", () => {
+  const testFixtures = ["tests", "fixtures"].join("/");
+  const testUnit = ["tests", "unit"].join("/");
+
+  function withTempRepo(run: (root: string) => void): void {
+    const root = mkdtempSync(join(tmpdir(), "sag-fixture-integrity-"));
+    try {
+      run(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("finds every fixture referenced from the real tests and parses it", () => {
+    const report = checkFixtureIntegrity(process.cwd());
+    assert.ok(report.references.length > 0, "expected literal fixture references");
+    assert.ok(
+      report.references.some(
+        (reference) => reference.resolved === "tests/fixtures/contract-fixtures.json",
+      ),
+    );
+    assert.ok(
+      report.references.some(
+        (reference) => reference.resolved === "tests/fixtures/vendor/policy-presets.json",
+      ),
+    );
+    // Unreferenced fixtures are reported for review, never treated as a failure.
+    assert.ok(Array.isArray(report.unreferenced));
+    assert.match(formatFixtureIntegrityReport(report), /fixture integrity OK/);
+  });
+
+  it("fails with the referencing file and line when a fixture is missing", () => {
+    withTempRepo((root) => {
+      mkdirSync(join(root, testUnit), { recursive: true });
+      writeFileSync(
+        join(root, testUnit, "sample.test.ts"),
+        [
+          'import { readFileSync } from "node:fs";',
+          'import { resolve } from "node:path";',
+          'export const fixture = readFileSync(resolve(process.cwd(), "tests/fixtures/missing.json"), "utf8");',
+        ].join("\n"),
+      );
+      assert.throws(
+        () => checkFixtureIntegrity(root),
+        (error: unknown) => {
+          assert(error instanceof FixtureIntegrityError);
+          assert.match(
+            error.message,
+            /tests\/unit\/sample\.test\.ts:3: missing fixture tests\/fixtures\/missing\.json/,
+          );
+          return true;
+        },
+      );
+    });
+  });
+
+  it("fails with the referencing file and line when a JSON fixture does not parse", () => {
+    withTempRepo((root) => {
+      mkdirSync(join(root, testFixtures), { recursive: true });
+      mkdirSync(join(root, testUnit), { recursive: true });
+      writeFileSync(join(root, testFixtures, "broken.json"), "{ not json");
+      writeFileSync(
+        join(root, testUnit, "sample.test.ts"),
+        [
+          'import { readFileSync } from "node:fs";',
+          'import { resolve } from "node:path";',
+          'export const fixture = new URL("../fixtures/broken.json", import.meta.url);',
+          'export const text = readFileSync(fixture, "utf8");',
+          'export const unused = readFileSync(resolve(process.cwd(), "tests/fixtures/missing.json"), "utf8");',
+        ].join("\n"),
+      );
+      assert.throws(
+        () => checkFixtureIntegrity(root),
+        (error: unknown) => {
+          assert(error instanceof FixtureIntegrityError);
+          assert.match(
+            error.message,
+            /tests\/unit\/sample\.test\.ts:3: invalid JSON fixture \.\.\/fixtures\/broken\.json/,
+          );
+          assert.match(
+            error.message,
+            /tests\/unit\/sample\.test\.ts:5: missing fixture tests\/fixtures\/missing\.json/,
+          );
+          return true;
+        },
+      );
+    });
+  });
+
+  it("reports unreferenced fixtures without deleting them", () => {
+    withTempRepo((root) => {
+      mkdirSync(join(root, testFixtures), { recursive: true });
+      mkdirSync(join(root, testUnit), { recursive: true });
+      writeFileSync(join(root, testFixtures, "used.json"), '{"used": true}');
+      writeFileSync(join(root, testFixtures, "unused.json"), '{"used": false}');
+      writeFileSync(
+        join(root, testUnit, "sample.test.ts"),
+        [
+          'import { readFileSync } from "node:fs";',
+          'import { resolve } from "node:path";',
+          'export const fixture = resolve(process.cwd(), "tests/fixtures/used.json");',
+          "void readFileSync;",
+        ].join("\n"),
+      );
+      const report = checkFixtureIntegrity(root);
+      assert.deepEqual(report.unreferenced, ["tests/fixtures/unused.json"]);
+      assert.equal(existsSync(join(root, testFixtures, "unused.json")), true);
+      const summary = formatFixtureIntegrityReport(report);
+      assert.ok(summary.includes("unreferenced fixture(s) for review"));
+      assert.ok(summary.includes("\n  - tests/fixtures/unused.json"));
+    });
   });
 });

@@ -497,6 +497,7 @@ export {
   type HeartbeatStopOptions,
   type HeartbeatStopResult,
   type HeartbeatSubmission,
+  type HeartbeatSummary,
   type HeartbeatSubmitContext,
   type JsonFileHeartbeatStateStoreOptions,
   type SubmitHeartbeatParams,

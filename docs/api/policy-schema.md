@@ -24,11 +24,20 @@ Source: [`src/policy-schema.ts`](../../src/policy-schema.ts). Tests:
 | `SchemaPolicyFailure` | type | `PolicyFailure` plus `keyword` and `schemaPath`. |
 | `SchemaKeyword` | type | Union of the `SCHEMA_DIALECT` entries. |
 
-> **`POLICY_SCHEMA_PATH` is a repository path, not a packaged file.** The npm
-> tarball ships `dist/` only, so the schema is not readable from
-> `node_modules`. The schema is a **parameter** on purpose: the caller decides
-> which pinned copy is authoritative (a copy vendored into your own repo, or
-> the contracts repo's published file once
+> **`POLICY_SCHEMA_PATH` is a repository path.** It stays for existing callers
+> and repository tooling. The published package also ships the schema value as
+> the `stellar-agent-guard-sdk/schema` subpath, so an installed consumer can
+> import it directly:
+>
+> ```ts no-check: JSON import attributes resolve against the installed package, not src/
+> import schema from "stellar-agent-guard-sdk/schema" with { type: "json" };
+> ```
+>
+> The shipped file is the vendored `schema` value (without the `_provenance`
+> wrapper) and a unit test fails if it drifts from the vendored source. The
+> schema is still a **parameter** on purpose: pass whichever pinned copy is
+> authoritative for your consumer (the shipped value, a copy vendored into your
+> own repo, or the contracts repo's published file once
 > [contracts #61](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/61)
 > lands). Inside this repository the tests read the vendored file's `schema`
 > value.

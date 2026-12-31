@@ -515,6 +515,31 @@ export interface HeartbeatStopResult {
   error?: unknown;
 }
 
+/**
+ * A JSON-serializable snapshot of a heartbeat handle (issue #461).
+ *
+ * The summary is process-local: counters start at zero for each handle and live
+ * only in memory for that handle's lifetime. They are not restored from a
+ * `stateStore` and are not shared across processes. No signer output,
+ * signature, transaction hash or transaction XDR is included.
+ */
+export interface HeartbeatSummary {
+  /** Beats whose submission was accepted (`onBeat` fired for each one). */
+  beatsAccepted: number;
+  /** Beats whose submission ended in failure (`onError` fired for each one). */
+  submissionsFailed: number;
+  /** Beats reported as late through `onLateBeat`. */
+  beatsLate: number;
+  /** Epoch ms of the last accepted beat, or `null`. */
+  lastBeatAt: number | null;
+  /** Class name of the most recent failed beat's error, or `null`. */
+  lastErrorClass: string | null;
+  /** Message of the most recent failed beat's error, or `null`. */
+  lastErrorMessage: string | null;
+  /** Milliseconds elapsed since this handle started. */
+  uptimeMs: number;
+}
+
 /** The running scheduler, returned by `startHeartbeat`. */
 export interface HeartbeatHandle {
   /**
@@ -542,6 +567,11 @@ export interface HeartbeatHandle {
   readonly missedBeats: number;
   /** True once stopped (by `stop()` or by the abort signal). */
   readonly stopped: boolean;
+  /**
+   * Process-local, JSON-serializable snapshot of this handle's counters and
+   * last error. Returns a fresh object each call.
+   */
+  summary(): HeartbeatSummary;
 }
 
 /**
@@ -1088,6 +1118,22 @@ function describeFailure(error: unknown): string {
   return redactedErrorMessage(error);
 }
 
+/** The error's class name for the summary, without exposing the error object. */
+function errorClassName(error: unknown): string {
+  if (error instanceof Error) return error.constructor?.name || error.name || "Error";
+  return typeof error;
+}
+
+/** The error's message for the summary, without exposing the error object. */
+function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  try {
+    return String(error);
+  } catch {
+    return "[unprintable]";
+  }
+}
+
 /** Warning callbacks are diagnostics only; a broken one must not stop the loop. */
 function warnSafely(options: HeartbeatOptions, message: string): void {
   try {
@@ -1350,6 +1396,19 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
 
   let stopped = false;
   let lastBeatAt: number | null = stored?.at ?? null;
+  const summaryCounters: {
+    beatsAccepted: number;
+    submissionsFailed: number;
+    beatsLate: number;
+    lastErrorClass: string | null;
+    lastErrorMessage: string | null;
+  } = {
+    beatsAccepted: 0,
+    submissionsFailed: 0,
+    beatsLate: 0,
+    lastErrorClass: null,
+    lastErrorMessage: null,
+  };
   let missedBeats = 0;
   let lastBeatSecond: number | null = stored ? Math.floor(stored.at / 1000) : null;
   // A restored checkpoint anchors the cadence to the previous accepted beat.
@@ -1372,6 +1431,7 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
   const storeWrites: { current: Promise<void> } = { current: Promise.resolve() };
   const reportInitialLate = (): void => {
     if (initialLate === null) return;
+    summaryCounters.beatsLate += 1;
     try {
       options.onLateBeat?.(initialLate);
     } catch {
@@ -1451,6 +1511,18 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
       }
       loopDone.then(() => finish(completedStopResult(inFlightAtStop)));
     });
+  }
+
+  function summary(): HeartbeatSummary {
+    return {
+      beatsAccepted: summaryCounters.beatsAccepted,
+      submissionsFailed: summaryCounters.submissionsFailed,
+      beatsLate: summaryCounters.beatsLate,
+      lastBeatAt,
+      lastErrorClass: summaryCounters.lastErrorClass,
+      lastErrorMessage: summaryCounters.lastErrorMessage,
+      uptimeMs: Math.max(0, now() - startedAt),
+    };
   }
 
   function stop(stopOptions?: HeartbeatStopOptions): Promise<HeartbeatStopResult> {
@@ -1565,6 +1637,7 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
       if (stopped) break;
 
       if (lateMs > maxSkewMs) {
+        summaryCounters.beatsLate += 1;
         try {
           options.onLateBeat?.({ at, lateMs, deadline: due, missedBeats });
         } catch {
@@ -1573,6 +1646,9 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
       }
 
       if (!result.ok) {
+        summaryCounters.submissionsFailed += 1;
+        summaryCounters.lastErrorClass = errorClassName(result.error);
+        summaryCounters.lastErrorMessage = errorMessageOf(result.error);
         try {
           options.onError?.(result.error);
         } catch {
@@ -1582,6 +1658,7 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
       }
 
       lastBeatAt = at;
+      summaryCounters.beatsAccepted += 1;
       lastBeatSecond = second;
       persistHeartbeatState(options, storeWrites, {
         at,
@@ -1607,6 +1684,7 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
     reportInitialLate();
     return {
       stop: async () => ({ reason: "completed", settled: true }),
+      summary,
       get lastBeatAt() {
         return lastBeatAt;
       },
@@ -1624,6 +1702,7 @@ export async function startHeartbeat(options: HeartbeatOptions): Promise<Heartbe
 
   return {
     stop,
+    summary,
     get lastBeatAt() {
       return lastBeatAt;
     },

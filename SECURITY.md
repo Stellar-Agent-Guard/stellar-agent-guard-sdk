@@ -31,6 +31,31 @@ Enforcement in Stellar Agent Guard operates across two distinct architectural la
 
 ---
 
+## Security Policy Scope Table
+
+| Component | In scope here? | Boundary / authoritative target |
+| --- | --- | --- |
+| **SDK code** (`src/`, packaged `dist/`, `stellar-agent-guard-sdk/fs`) | **Yes** | Pre-flight interception, policy validation/decoding, signing and auth digest handling, telemetry parsing, encoders and the fail-closed contract for SDK helpers. The SDK is advisory; it never guarantees on-chain safety. |
+| **Workflows and release automation** (`.github/workflows/`, publish and release scripts) | **Yes** | Secret handling, dependency and publish integrity, workflow permissions, and checks that gate a release. Report a workflow that can leak a secret or bypass a required gate. |
+| **Test fixtures and harnesses** (`tests/fixtures/`, `tests/integration/`, `scripts/*fixture*`) | **Yes** | Fixture integrity, unsafe defaults, accidental secrets or real keys, and harness paths that could touch a live account. **Testnet-only keys are still secrets** and must never be committed or printed. |
+| **Documentation and examples** (`docs/`, `examples/`, `README.md`, this file) | **Yes** | Misleading security claims, unsafe copy-paste guidance, broken security links, and secrets in examples. Docs are not a substitute for on-chain enforcement. |
+| **On-chain contracts** (`stellar-agent-guard-contracts`) | **No** | The Soroban contract is the authoritative on-chain backstop. Report policy, `__check_auth` and contract bugs through the [contracts SECURITY.md](https://github.com/stellar-agent-guard/stellar-agent-guard-contracts/blob/main/SECURITY.md). |
+| **Deployed network / node infrastructure** | **No** | RPC availability, validator behaviour and network outages are operated by others. |
+| **Agent host runtime** | **No** | A host that bypasses SDK middleware entirely is outside this SDK's control; the contract remains the backstop. |
+| **Unaudited tooling and examples** (`examples/`, standalone test scripts, benches) | **No (disclaimer)** | Provided as-is; the independent audit covers the contracts repository, not this SDK or its examples. |
+
+### Documented non-goals
+
+- **Protocol-call amount/recipient limits.** Per-call spend and recipient limits are enforced for SAC token transfers; arbitrary DEX/lending/protocol calls enforce window and pause state only. This boundary is documented in [Enforcement Scope](docs/enforcement-scope.md) and is not a vulnerability by itself.
+- **On-chain safety guarantee.** The SDK makes advisory, fail-closed predictions and surfaces contract outcomes; it does not and cannot guarantee on-chain safety. The contract layer is the authority.
+- **Bug bounty.** There is no paid bug bounty program at this time.
+
+### Response expectation
+
+We aim to acknowledge a report within 48 hours and provide an initial technical assessment within 5 business days, then coordinate remediation and disclosure privately with the reporter. See [Response Expectation & Security Advisories](#response-expectation--security-advisories).
+
+---
+
 ## Vulnerability Reporting Scope
 
 | Area / Component | In Scope Here? | Authoritative Target / Reporting Channel |
